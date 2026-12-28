@@ -31,7 +31,7 @@ namespace SummerBoot.Repository.Generator
 
         public void ExecuteGenerateSql(GenerateDatabaseSqlResult generateDatabaseSqlResult)
         {
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
             if (generateDatabaseSqlResult.Body.HasText())
             {
                 dbConnection.Execute(databaseUnit, generateDatabaseSqlResult.Body);

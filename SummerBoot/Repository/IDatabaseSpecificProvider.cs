@@ -84,10 +84,12 @@ public class DefaultDatabaseSpecificProvider : IDatabaseSpecificProvider
 
     protected void CloseDb()
     {
-        if (uow.ActiveNumber == 0)
+        if (uow.ActiveNumber == 0 && dbConnection != null)
         {
-            dbConnection.Close();
-            dbConnection.Dispose();
+            var tempConnection = dbConnection;
+            dbConnection = null;
+            tempConnection.Close();
+            tempConnection.Dispose();
         }
     }
     protected string BoxColumnName(string columnName)

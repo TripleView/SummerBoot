@@ -1,129 +1,252 @@
-//using Microsoft.EntityFrameworkCore.Infrastructure;
-//using Microsoft.Extensions.DependencyInjection;
-//using SummerBoot.Repository;
-//using SummerBoot.Test.DbExecute.Common.Dto;
-//using SummerBoot.Test.DbExecute.Common.Models;
-//using SummerBoot.Test.DbExecute.Common.Repository;
-//using System;
-//using System.Diagnostics;
-//using System.Linq;
-//using System.Threading.Tasks;
-//using Xunit;
-//using DbType = SqlParser.Net.DbType;
+using Microsoft.Extensions.DependencyInjection;
+using SummerBoot.Repository;
+using SummerBoot.Test.DbExecute.Common.Models;
+using SummerBoot.Test.DbExecute.Common.Repository;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Xunit;
+using DbType = SqlParser.Net.DbType;
 
-//namespace SummerBoot.Test.DbExecute.Common;
+namespace SummerBoot.Test.DbExecute.Common;
 
-//public partial class RepositoryTest
-//{
-//    [Theory]
-//    [InlineData(DbType.MySql)]
-//    [InlineData(DbType.Pgsql)]
-//    [InlineData(DbType.Oracle)]
-//    [InlineData(DbType.SqlServer)]
-//    [InlineData(DbType.Sqlite)]
-//    public async Task ConcurrentTestAsync1(DbType dbType)
-//    {
-//        const int concurrentCount = 50;
-//        for (int i = 0; i < 5; i++)
-//        {
-//            var tasks = Enumerable.Range(1, concurrentCount)
-//                .Select(_ => Task.Run(() => InternalConcurrentTestAsync1(dbType)))
-//                .ToArray();
+public partial class RepositoryTest
+{
+    /// <summary>
+    /// 获取mysql当前连接数，用于连接泄漏检测
+    /// </summary>
+    private async Task<int> GetMySqlConnectionCountAsync()
+    {
+        var repository = serviceProvider.GetService<IOrderHeaderRepository>();
+        return await repository.QueryFirstOrDefaultAsync<int>("SELECT COUNT(*) FROM information_schema.processlist");
+    }
 
-//            await Task.WhenAll(tasks);
-//        }
-//    }
+    /// <summary>
+    /// 高并发混合读写：insert/query/update/delete。
+    /// 分3波执行，波与波之间连接数不得持续增长（连接池泄漏信号），内存不得持续增长（内存泄漏信号）。
+    /// </summary>
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.SqlServer)]
+    public async Task TestConcurrentMixedOperationsNoLeakAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        const int waves = 3;
+        const int taskCount = 30;
 
-//    public async Task InternalConcurrentTestAsync1(DbType dbType)
-//    {
-//        var sw = Stopwatch.StartNew();
-//        ChangeDb(dbType);
-//        var tempServiceProvider = rootServiceProvider.CreateScope().ServiceProvider;
-//        var joinTable1Repository = tempServiceProvider.GetService<IJoinTable1Repository>();
-//        var joinTable2Repository = tempServiceProvider.GetService<IJoinTable2Repository>();
-//        var joinTable3Repository = tempServiceProvider.GetService<IJoinTable3Repository>();
-//        var joinTable4Repository = tempServiceProvider.GetService<IJoinTable4Repository>();
-//        var joinTable5Repository = tempServiceProvider.GetService<IJoinTable5Repository>();
+        //预热波：让连接池、表达式缓存、EF模型等建立起来
+        await RunMixedOperationWaveAsync(taskCount);
 
-//        var name = GetRandomName();
-//        var joinTable1 = new JoinTable1()
-//        {
-//            CreateTime = DateTime.Now,
-//            Name = name,
-//            OrderIndex = -100
-//        };
-//        await joinTable1Repository.InsertAsync(joinTable1);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var memoryBefore = GC.GetTotalMemory(true);
+        var connectionsBefore = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
 
-//        var name2 = GetRandomName();
-//        var joinTable2 = new JoinTable2()
-//        {
-//            CreateTime = DateTime.Now,
-//            Name = name2,
-//            OrderIndex = -100,
-//            Table1Id = joinTable1.Id
-//        };
-//        await joinTable2Repository.InsertAsync(joinTable2);
- 
-//        var name3 = GetRandomName();
-//        var joinTable3 = new JoinTable3()
-//        {
-//            CreateTime = DateTime.Now,
-//            Name = name3,
-//            OrderIndex = -1,
-//            Table2Id = joinTable2.Id
-//        };
-//        await joinTable3Repository.InsertAsync(joinTable3);
-   
-//        var name4 = GetRandomName();
-//        var joinTable4 = new JoinTable4()
-//        {
-//            CreateTime = DateTime.Now,
-//            Name = name4,
-//            OrderIndex = -1,
-//            Table3Id = joinTable3.Id
-//        };
-//        await joinTable4Repository.InsertAsync(joinTable4);
+        var errors = new List<Exception>();
+        for (var wave = 0; wave < waves; wave++)
+        {
+            errors.AddRange(await RunMixedOperationWaveAsync(taskCount));
+        }
 
-//        var name5 = GetRandomName();
-//        var joinTable5 = new JoinTable5()
-//        {
-//            CreateTime = DateTime.Now,
-//            Name = name5,
-//            OrderIndex = -1,
-//            Table4Id = joinTable4.Id
-//        };
-//        await joinTable5Repository.InsertAsync(joinTable5);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var memoryAfter = GC.GetTotalMemory(true);
+        var connectionsAfter = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
 
-//        var outputDto = await joinTable1Repository
-//            .RightJoin(joinTable2Repository, x => x.T1.OrderIndex == x.T2.Id)
-//            .RightJoin(joinTable3Repository, x => x.T2.OrderIndex == x.T3.Table2Id)
-//            .RightJoin(joinTable4Repository, x => x.T3.OrderIndex == x.T4.Table3Id)
-//            .RightJoin(joinTable5Repository, x => x.T4.OrderIndex == x.T5.Table4Id)
-//            .WhereIf(joinTable1.Id > 0, x => x.T5.Name == name5)
-//            .OrderByDescending(x => x.T5.Id)
-//            .Select(x => new JoinOutputDto() { Id = x.T1.Id, Id2 = x.T2.Id, Id3 = x.T3.Id, Id4 = x.T4.Id })
-//            .FirstOrDefaultAsync();
+        Assert.Empty(errors);
+        //内存增长不应超过60MB，超过则疑似每次操作泄漏
+        Assert.True(memoryAfter - memoryBefore < 60 * 1024 * 1024,
+            $"memory leak suspected: {memoryBefore} -> {memoryAfter}");
+        if (dbType == DbType.MySql)
+        {
+            //3波共90个任务的并发压力下，连接数应稳定在连接池上限附近，不允许持续增长。
+            //注意：全量跑时其它测试类并行使用MySQL，测量窗口存在±10左右的正常波动，
+            //阈值20能容忍并行噪声，同时能抓出系统性泄漏（泄漏会按任务数线性增长，90任务泄漏会远超20）
+            Assert.True(connectionsAfter - connectionsBefore <= 20,
+                $"connection leak suspected: {connectionsBefore} -> {connectionsAfter}");
+            Assert.True(connectionsAfter < 150,
+                $"connection count too high: {connectionsAfter}");
+        }
+    }
 
-//        Assert.Null(outputDto.Id);
-//        Assert.Null(outputDto.Id2);
-//        Assert.Null(outputDto.Id3);
-//        Assert.Null(outputDto.Id4);
+    private async Task<List<Exception>> RunMixedOperationWaveAsync(int taskCount)
+    {
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        var tasks = Enumerable.Range(1, taskCount).Select(_ => Task.Run(async () =>
+        {
+            try
+            {
+                using var scope = rootServiceProvider.CreateScope();
+                var repository = scope.ServiceProvider.GetService<IOrderHeaderRepository>();
+                var name = GetRandomName();
 
-//        var outputDto2 = await joinTable1Repository
-//            .RightJoin(joinTable2Repository, x => x.T1.OrderIndex == x.T2.Id)
-//            .RightJoin(joinTable3Repository, x => x.T2.OrderIndex == x.T3.Table2Id)
-//            .RightJoin(joinTable4Repository, x => x.T3.OrderIndex == x.T4.Table3Id)
-//            .RightJoin(joinTable5Repository, x => x.T4.Id == x.T5.Table4Id)
-//            .WhereIf(joinTable1.Id > 0, x => x.T5.Name == name5)
-//            .OrderByDescending(x => x.T5.Id)
-//            .Select(x => new JoinOutputDto() { Id = x.T1.Id, Id2 = x.T2.Id, Id3 = x.T3.Id, Id4 = x.T4.Id })
-//            .FirstOrDefaultAsync();
+                var orderHeader = new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1 };
+                await repository.InsertAsync(orderHeader);
 
-//        Assert.Null(outputDto2.Id);
-//        Assert.Null(outputDto2.Id2);
-//        Assert.Null(outputDto2.Id3);
-//        Assert.Equal(joinTable4.Id, outputDto2.Id4);
-//        sw.Stop();
-//        output.WriteLine("测试完了," + sw.ElapsedMilliseconds);
-//    }
-//}
+                var dbOrder = await repository.Where(it => it.OrderNo == name).FirstOrDefaultAsync();
+                Assert.NotNull(dbOrder);
+                Assert.Equal(orderHeader.Id, dbOrder.Id);
+
+                dbOrder.State = 2;
+                await repository.UpdateAsync(dbOrder);
+
+                var count = await repository.Where(it => it.OrderNo == name).CountAsync();
+                Assert.Equal(1, count);
+
+                await repository.DeleteAsync(dbOrder);
+                Assert.Null(await repository.Where(it => it.OrderNo == name).FirstOrDefaultAsync());
+            }
+            catch (Exception e)
+            {
+                errors.Add(e);
+            }
+        })).ToArray();
+        await Task.WhenAll(tasks);
+        return errors.ToList();
+    }
+
+    /// <summary>
+    /// 高并发事务：一半任务走批量+事务成功路径，一半任务中途失败触发回滚。
+    /// 全部完成后连接池必须恢复正常（后续操作可用、连接数不持续增长）。
+    /// </summary>
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.SqlServer)]
+    public async Task TestConcurrentTransactionRollbackNoLeakAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        const int taskCount = 40;
+        var successName = GetRandomName();
+        var failName = GetRandomName();
+
+        //预热（使用独立名字，避免污染主断言的数据计数）
+        await RunTransactionWaveAsync(8, GetRandomName(), GetRandomName());
+
+        var connectionsBefore = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+
+        var errors = await RunTransactionWaveAsync(taskCount, successName, failName);
+
+        var connectionsAfter = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+        Assert.Empty(errors);
+
+        //失败回滚的任务不应落库
+        using (var scope = rootServiceProvider.CreateScope())
+        {
+            var repository = scope.ServiceProvider.GetService<IOrderHeaderRepository>();
+            Assert.Empty(await repository.Where(it => it.OrderNo == failName).ToListAsync());
+            //成功批量的任务必须全部落库（每任务2条）
+            Assert.Equal(taskCount / 2 * 2, await repository.Where(it => it.OrderNo == successName).CountAsync());
+        }
+
+        if (dbType == DbType.MySql)
+        {
+            Assert.True(connectionsAfter - connectionsBefore <= 20,
+                $"connection leak suspected: {connectionsBefore} -> {connectionsAfter}");
+        }
+    }
+
+    private async Task<List<Exception>> RunTransactionWaveAsync(int taskCount, string successName, string failName)
+    {
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        var tasks = Enumerable.Range(0, taskCount).Select(index => Task.Run(async () =>
+        {
+            try
+            {
+                using var scope = rootServiceProvider.CreateScope();
+                var repository = scope.ServiceProvider.GetService<IOrderHeaderRepository>();
+                if (index % 2 == 0)
+                {
+                    //成功批量：内部事务应正常提交
+                    var list = new List<OrderHeader>()
+                    {
+                        new OrderHeader() { CreateTime = DateTime.Now, OrderNo = successName, State = 1 },
+                        new OrderHeader() { CreateTime = DateTime.Now, OrderNo = successName, State = 2 },
+                    };
+                    await repository.InsertAsync(list);
+                }
+                else
+                {
+                    //批量中途失败：内部事务应自动回滚并释放连接
+                    var list = new List<OrderHeader>()
+                    {
+                        new OrderHeader() { CreateTime = DateTime.Now, OrderNo = failName, State = 1 },
+                        null,
+                    };
+                    try
+                    {
+                        await repository.InsertAsync(list);
+                        errors.Add(new Exception("expected batch insert to fail but it succeeded"));
+                    }
+                    catch (Exception)
+                    {
+                        //预期异常，验证回滚路径
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                errors.Add(e);
+            }
+        })).ToArray();
+        await Task.WhenAll(tasks);
+        return errors.ToList();
+    }
+
+    /// <summary>
+    /// 高并发多表join+group by+having，验证并发下查询翻译与执行的正确性和连接回收
+    /// </summary>
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.SqlServer)]
+    public async Task TestConcurrentJoinGroupByNoLeakAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        const int taskCount = 20;
+
+        var connectionsBefore = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        var tasks = Enumerable.Range(1, taskCount).Select(_ => Task.Run(async () =>
+        {
+            try
+            {
+                using var scope = rootServiceProvider.CreateScope();
+                var orderHeaderRepository = scope.ServiceProvider.GetService<IOrderHeaderRepository>();
+                var orderDetailRepository = scope.ServiceProvider.GetService<IOrderDetailRepository>();
+
+                var name = GetRandomName();
+                var orderHeader = new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1 };
+                await orderHeaderRepository.InsertAsync(orderHeader);
+                await orderDetailRepository.InsertAsync(new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "A", Quantity = 1, State = 1 });
+                await orderDetailRepository.InsertAsync(new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "B", Quantity = 1, State = 1 });
+                await orderDetailRepository.InsertAsync(new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "C", Quantity = 1, State = 1 });
+
+                var r1 = await orderHeaderRepository
+                    .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+                    .Where(x => x.T1.OrderNo == name)
+                    .GroupBy(x => x.T1.OrderNo)
+                    .Having(x => x.Sum(y => y.T2.Quantity) > 0)
+                    .Select(x => new { a = x.Key, b = x.Count() })
+                    .FirstOrDefaultAsync();
+                Assert.Equal(name, r1.a);
+                Assert.Equal(3, r1.b);
+            }
+            catch (Exception e)
+            {
+                errors.Add(e);
+            }
+        })).ToArray();
+        await Task.WhenAll(tasks);
+
+        var connectionsAfter = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+        Assert.Empty(errors);
+        if (dbType == DbType.MySql)
+        {
+            Assert.True(connectionsAfter - connectionsBefore <= 20,
+                $"connection leak suspected: {connectionsBefore} -> {connectionsAfter}");
+        }
+    }
+}

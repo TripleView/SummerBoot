@@ -1242,16 +1242,24 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         }
 
         TableInfo sqlInfo = null;
-        if (sqlSelectQueryExpression.From is SqlTableExpression sqlTableExpression &&
-            tableNameToTableInfoMap.TryGetValue(GetCacheKey(sqlTableExpression.Name.Value), out sqlInfo))
+        var fromExpression = sqlSelectQueryExpression.From;
+        //join查询取最左边的表，保证排序列一定在查询范围内
+        while (fromExpression is SqlJoinTableExpression sqlJoinTableExpression)
+        {
+            fromExpression = sqlJoinTableExpression.Left;
+        }
+        if (fromExpression is SqlTableExpression sqlTableExpression &&
+            tableNameToTableInfoMap.TryGetValue(GetCacheKey(sqlTableExpression.Name.Value), out sqlInfo) &&
+            sqlInfo.Columns.Any(x => x.Name != "*"))
         {
         }
-        //随便找个表
-        else if (tableNameToTableInfoMap.Count > 0)
-        {
-            sqlInfo = tableNameToTableInfoMap.First().Value;
-        }
+        //兜底：优先带主键的表，其次任意有列的表（存在无主键的映射表）
         else
+        {
+            sqlInfo = tableNameToTableInfoMap.Values.FirstOrDefault(x => x.Columns.Any(c => c.IsKey))
+                      ?? tableNameToTableInfoMap.Values.FirstOrDefault(x => x.Columns.Any(c => c.Name != "*"));
+        }
+        if (sqlInfo == null)
         {
             throw new NotSupportedException(nameof(BuildSqlOrderByExpression));
         }
@@ -1538,7 +1546,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
             var pageOutputDto = SqlSelectExpressionToPage(sqlSourceExpression, pageable);
             return GetWrapperExpression(pageOutputDto.PageSqlSelectExpression,
-                countSqlExpression: pageOutputDto.CountSqlSelectExpression);
+                countSqlExpression: pageOutputDto.CountSqlSelectExpression, pageable: pageable);
         }
         else if (toPageCall.Arguments.Count == 1)
         {
@@ -1554,7 +1562,8 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 var countSqlExpression = GetSqlSelectExpression(countSqlSelectQueryExpression);
                 var pageSqlSelectExpression =
                     ParsingPage(sqlSelectExpression, internalPageable.Skip, internalPageable.Take);
-                return GetWrapperExpression(pageSqlSelectExpression, countSqlExpression: countSqlExpression);
+                return GetWrapperExpression(pageSqlSelectExpression, countSqlExpression: countSqlExpression,
+                    internalPageable: internalPageable);
             }
         }
 
@@ -2349,7 +2358,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     }
 
     private Expression GetWrapperExpression(SqlExpression sqlExpression, Type propertyType = null,
-        SqlExpression countSqlExpression = null, Pageable pageable = null, InternalPageable internalPageable = null,
+        SqlExpression countSqlExpression = null, IPageable pageable = null, InternalPageable internalPageable = null,
         bool? isIgnoreWhenUpdate = null)
     {
         return new WrapperExpression()

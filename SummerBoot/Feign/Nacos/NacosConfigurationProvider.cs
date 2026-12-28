@@ -87,10 +87,29 @@ namespace SummerBoot.Feign.Nacos
                 await semaphoreSlim.WaitAsync();
                 await GetConfigInternal(state);
             }
+            catch (Exception)
+            {
+                //async void ??????????????,????????,????????
+            }
             finally
             {
-                semaphoreSlim.Release();
-                timer?.Change(0, -1);
+                //????????/????????,???????????,????
+                try
+                {
+                    semaphoreSlim.Release();
+                }
+                catch (Exception)
+                {
+                    // ignored
+                }
+                try
+                {
+                    timer?.Change(0, -1);
+                }
+                catch (Exception)
+                {
+                    // ignored
+                }
             }
 
         }
@@ -238,11 +257,22 @@ namespace SummerBoot.Feign.Nacos
 
         ~NacosConfigurationProvider()
         {
-            timer.Dispose();
+            //??????????,?????????????
+            try
+            {
+                timer?.Dispose();
+            }
+            catch
+            {
+                // ignored
+            }
         }
         public void Dispose()
         {
-
+            timer?.Dispose();
+            timer = null;
+            semaphoreSlim?.Dispose();
+            GC.SuppressFinalize(this);
         }
     }
 }

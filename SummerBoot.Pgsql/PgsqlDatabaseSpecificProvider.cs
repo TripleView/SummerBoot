@@ -22,49 +22,55 @@ public class PgsqlDatabaseSpecificProvider : DefaultDatabaseSpecificProvider, ID
 
     public override async Task FastBatchInsertAsync<T>(List<T> list)
     {
-        this.OpenDb();
-        var (sql, propertyNames, propertyTypes) = GetCommand(list);
-        using (var writer = await ((NpgsqlConnection)dbConnection).BeginBinaryImportAsync(sql))
+        try
         {
-
-            foreach (var p in list)
+            this.OpenDb();
+            var (sql, propertyNames, propertyTypes) = GetCommand(list);
+            using (var writer = await ((NpgsqlConnection)dbConnection).BeginBinaryImportAsync(sql))
             {
-                await writer.StartRowAsync();
-                for (var i = 0; i < propertyNames.Count; i++)
+    
+                foreach (var p in list)
                 {
-                    var propertyName = propertyNames[i];
-                    var propertyType = propertyTypes[i];
-                    var value = p.GetPropertyValue(propertyName);
-                    if (value is null)
+                    await writer.StartRowAsync();
+                    for (var i = 0; i < propertyNames.Count; i++)
                     {
-                        await writer.WriteAsync(value);
-                    }
-                    else
-                    {
-                        var underlyingType = propertyType;
-                        var isNullable = propertyType.IsNullable();
-                        if (isNullable)
+                        var propertyName = propertyNames[i];
+                        var propertyType = propertyTypes[i];
+                        var value = p.GetPropertyValue(propertyName);
+                        if (value is null)
                         {
-                            underlyingType = propertyType.GetUnderlyingType();
+                            await writer.WriteAsync(value);
                         }
-
-                        //如果是枚举类型，统一转为int
-                        if (underlyingType.IsEnum)
+                        else
                         {
-                            var enumUnderlyingType = Enum.GetUnderlyingType(underlyingType);
-
-                            value = Convert.ChangeType(value, enumUnderlyingType);
+                            var underlyingType = propertyType;
+                            var isNullable = propertyType.IsNullable();
+                            if (isNullable)
+                            {
+                                underlyingType = propertyType.GetUnderlyingType();
+                            }
+    
+                            //如果是枚举类型，统一转为int
+                            if (underlyingType.IsEnum)
+                            {
+                                var enumUnderlyingType = Enum.GetUnderlyingType(underlyingType);
+    
+                                value = Convert.ChangeType(value, enumUnderlyingType);
+                            }
+                            await writer.WriteAsync(value);
                         }
-                        await writer.WriteAsync(value);
+                          
+                        
                     }
-                      
-                    
+    
                 }
-
+                await writer.CompleteAsync();
             }
-            await writer.CompleteAsync();
         }
-        this.CloseDb();
+        finally
+        {
+            this.CloseDb();
+        }
     }
 
     private (string, List<string>, List<Type>) GetCommand<T>(List<T> list)

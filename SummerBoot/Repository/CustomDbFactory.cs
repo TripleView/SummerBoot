@@ -37,8 +37,17 @@ namespace SummerBoot.Repository
         public IDbConnection GetDbConnection()
         {
             var dbConnection = (IDbConnection)DatabaseUnit.DbConnectionType.CreateInstance(null);
-            dbConnection.ConnectionString = DatabaseUnit.ConnectionString;
-            dbConnection.Open();
+            try
+            {
+                dbConnection.ConnectionString = DatabaseUnit.ConnectionString;
+                dbConnection.Open();
+            }
+            catch (Exception)
+            {
+                //打开连接失败时立即回收连接对象，避免连接泄漏
+                dbConnection.Dispose();
+                throw;
+            }
             return dbConnection;
         }
 
@@ -54,13 +63,22 @@ namespace SummerBoot.Repository
                 shareDbTransaction = null;
             }
 
-            shareDbTransactionLinkDbConnection ??= this.GetDbConnection();
-            if (shareDbTransactionLinkDbConnection.State == ConnectionState.Closed)
+            try
             {
-                shareDbTransactionLinkDbConnection.Open();
+                shareDbTransactionLinkDbConnection ??= this.GetDbConnection();
+                if (shareDbTransactionLinkDbConnection.State == ConnectionState.Closed)
+                {
+                    shareDbTransactionLinkDbConnection.Open();
+                }
+
+                shareDbTransaction = shareDbTransactionLinkDbConnection.BeginTransaction();
             }
-            
-            shareDbTransaction = shareDbTransactionLinkDbConnection.BeginTransaction();
+            catch (Exception)
+            {
+                //开启事务失败时回收共享连接，避免连接池泄漏
+                ReleaseResources();
+                throw;
+            }
 
             return shareDbTransaction;
         }

@@ -40,10 +40,16 @@ namespace SummerBoot.Repository
 
         public override Page<TResult> QueryPage<TResult>(string sql, Pageable pageParameter, object param = null)
         {
-            OpenDb();
-            var count = dbConnection.QueryFirstOrDefault<int>(databaseUnit, "", param, dbTransaction);
-            var item = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
-            CloseDb();
+            try
+            {
+                OpenDb();
+                var count = dbConnection.QueryFirstOrDefault<int>(databaseUnit, "", param, dbTransaction);
+                var item = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
+            }
+            finally
+            {
+                CloseDb();
+            }
             var result = new Page<TResult>()
             {
                 Data = item,
@@ -54,10 +60,16 @@ namespace SummerBoot.Repository
 
         public override async Task<Page<TResult>> QueryPageAsync<TResult>(string sql, Pageable pageParameter, object param = null)
         {
-            OpenDb();
-            var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, "", param, dbTransaction);
-            var item = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
-            CloseDb();
+            try
+            {
+                OpenDb();
+                var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, "", param, dbTransaction);
+                var item = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
+            }
+            finally
+            {
+                CloseDb();
+            }
             var result = new Page<TResult>()
             {
                 Data = item,
@@ -75,10 +87,16 @@ namespace SummerBoot.Repository
         /// <returns></returns>
         public override List<TResult> QueryList<TResult>(string sql, object param = null)
         {
-            OpenDb();
-            var result = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         /// <summary>
@@ -90,10 +108,16 @@ namespace SummerBoot.Repository
         /// <returns></returns>
         public override async Task<List<TResult>> QueryListAsync<TResult>(string sql, object param = null)
         {
-            OpenDb();
-            var result = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         /// <summary>
@@ -105,10 +129,16 @@ namespace SummerBoot.Repository
         /// <returns></returns>
         public override TResult QueryFirstOrDefault<TResult>(string sql, object param = null)
         {
-            OpenDb();
-            var result = dbConnection.QueryFirstOrDefault<TResult>(databaseUnit, sql, param, dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = dbConnection.QueryFirstOrDefault<TResult>(databaseUnit, sql, param, dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         /// <summary>
@@ -120,10 +150,16 @@ namespace SummerBoot.Repository
         /// <returns></returns>
         public override async Task<TResult> QueryFirstOrDefaultAsync<TResult>(string sql, object param = null)
         {
-            OpenDb();
-            var result = await dbConnection.QueryFirstOrDefaultAsync<TResult>(databaseUnit, sql, param, dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = await dbConnection.QueryFirstOrDefaultAsync<TResult>(databaseUnit, sql, param, dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         /// <summary>
@@ -134,10 +170,16 @@ namespace SummerBoot.Repository
         /// <returns></returns>
         public override int Execute(string sql, object param = null)
         {
-            OpenDb();
-            var result = dbConnection.Execute(databaseUnit, sql, param, dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = dbConnection.Execute(databaseUnit, sql, param, dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         /// <summary>
@@ -148,10 +190,16 @@ namespace SummerBoot.Repository
         /// <returns></returns>
         public override async Task<int> ExecuteAsync(string sql, object param = null)
         {
-            OpenDb();
-            var result = await dbConnection.ExecuteAsync(databaseUnit, sql, param, dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = await dbConnection.ExecuteAsync(databaseUnit, sql, param, dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         protected void OpenDb()
@@ -162,10 +210,12 @@ namespace SummerBoot.Repository
 
         protected void CloseDb()
         {
-            if (uow.ActiveNumber == 0)
+            if (uow.ActiveNumber == 0 && dbConnection != null)
             {
-                dbConnection.Close();
-                dbConnection.Dispose();
+                var tempConnection = dbConnection;
+                dbConnection = null;
+                tempConnection.Close();
+                tempConnection.Dispose();
             }
         }
 
@@ -174,25 +224,47 @@ namespace SummerBoot.Repository
         public override void Update(List<T> list)
         {
             this.uow.BeginTransaction();
-            OpenDb();
-            foreach (var item in list)
+            try
             {
-                Update(item);
+                OpenDb();
+                foreach (var item in list)
+                {
+                    Update(item);
+                }
+                this.uow.Commit();
             }
-            CloseDb();
-            this.uow.Commit();
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override void Delete(List<T> list)
         {
             this.uow.BeginTransaction();
-            OpenDb();
-            foreach (var item in list)
+            try
             {
-                Delete(item);
+                OpenDb();
+                foreach (var item in list)
+                {
+                    Delete(item);
+                }
+                this.uow.Commit();
             }
-            CloseDb();
-            this.uow.Commit();
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override T Insert(T t)
@@ -205,81 +277,98 @@ namespace SummerBoot.Repository
 
             var internalResult = InternalInsert(t);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-
-            if (databaseType == DatabaseType.Oracle || databaseType == DatabaseType.Pgsql)
+            try
             {
-                var dynamicParameters = new Core.DynamicParameters(t);
-                if (internalResult.IdKeyPropertyInfo != null)
+                OpenDb();
+    
+                if (databaseType == DatabaseType.Oracle || databaseType == DatabaseType.Pgsql)
                 {
-                    dynamicParameters.Add(internalResult.IdName, 0, dbType: DbType.Int32, direction: ParameterDirection.Output);
-                }
-
-                var sql = internalResult.Sql;
-
-                dbConnection.Execute(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-
-                if (internalResult.IdKeyPropertyInfo != null)
-                {
-                    var id = dynamicParameters.Get<int>(internalResult.IdName);
-                    internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
-                }
-            }
-            else if (databaseType == DatabaseType.Sqlite)
-            {
-                if (internalResult.IdKeyPropertyInfo != null)
-                {
-                    var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
-                    var dynamicParameters = new DynamicParameters(t);
-
-                    var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-                    var id = multiResult.Read<int>().FirstOrDefault();
-
-                    if (id != null)
+                    var dynamicParameters = new Core.DynamicParameters(t);
+                    if (internalResult.IdKeyPropertyInfo != null)
                     {
+                        dynamicParameters.Add(internalResult.IdName, 0, dbType: DbType.Int32, direction: ParameterDirection.Output);
+                    }
+    
+                    var sql = internalResult.Sql;
+    
+                    dbConnection.Execute(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+    
+                    if (internalResult.IdKeyPropertyInfo != null)
+                    {
+                        var id = dynamicParameters.Get<int>(internalResult.IdName);
                         internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
                     }
                 }
-                else
+                else if (databaseType == DatabaseType.Sqlite)
                 {
-                    dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-                }
-            }
-            else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql)
-            {
-                if (internalResult.IdKeyPropertyInfo != null)
-                {
-                    var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
-                    var dynamicParameters = new DynamicParameters(t);
-
-                    var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-                    var id = multiResult.Read<int>().FirstOrDefault();
-
-                    if (id != null)
+                    if (internalResult.IdKeyPropertyInfo != null)
                     {
-                        internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
+                        var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
+                        var dynamicParameters = new DynamicParameters(t);
+    
+                        using var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                        var id = multiResult.Read<int>().FirstOrDefault();
+    
+                        if (id != null)
+                        {
+                            internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
+                        }
+                    }
+                    else
+                    {
+                        dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
                     }
                 }
-                else
+                else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql)
                 {
-                    dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                    if (internalResult.IdKeyPropertyInfo != null)
+                    {
+                        var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
+                        var dynamicParameters = new DynamicParameters(t);
+    
+                        using var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                        var id = multiResult.Read<int>().FirstOrDefault();
+    
+                        if (id != null)
+                        {
+                            internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
+                        }
+                    }
+                    else
+                    {
+                        dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                    }
                 }
+    
+                return t;
             }
-
-            CloseDb();
-            return t;
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override List<T> Insert(List<T> list)
         {
             this.uow.BeginTransaction();
-            OpenDb();
-            foreach (var item in list)
+            try
             {
-                Insert(item);
+                OpenDb();
+                foreach (var item in list)
+                {
+                    Insert(item);
+                }
+                this.uow.Commit();
             }
-            CloseDb();
-            this.uow.Commit();
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            finally
+            {
+                CloseDb();
+            }
 
             return list;
         }
@@ -288,9 +377,15 @@ namespace SummerBoot.Repository
         {
             var internalResult = InternalGetAll();
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = dbConnection.Query<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction).ToList();
-            CloseDb();
+            try
+            {
+                OpenDb();
+                var result = dbConnection.Query<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction).ToList();
+            }
+            finally
+            {
+                CloseDb();
+            }
 
             return result;
         }
@@ -304,20 +399,32 @@ namespace SummerBoot.Repository
             databaseUnit.OnBeforeUpdate(t);
             var internalResult = InternalUpdate(t);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override int Delete(T t)
         {
             var internalResult = InternalDelete(t);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override int Delete(Expression<Func<T, bool>> predicate)
@@ -339,10 +446,16 @@ namespace SummerBoot.Repository
         {
             DbQueryResult internalResult = InternalGet(id);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = dbConnection.QueryFirstOrDefault<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = dbConnection.QueryFirstOrDefault<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         /// <summary>
@@ -366,117 +479,131 @@ namespace SummerBoot.Repository
 
             var internalResult = InternalFastInsert(list);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            if (databaseUnit.IsOracle)
+            try
             {
-                uow.BeginTransaction();
                 OpenDb();
-                list.BatchExecution((tempList) =>
-                    OracleFastBatchInsert(tempList), 100000);
-                uow.Commit();
-            }
-            else if (databaseUnit.IsSqlServer)
-            {
-                if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate", out var cacheFunc)
-                    && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate3", out var cacheFunc3)
-                    && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyOptionsType", out var sqlBulkCopyOptionsType))
+                if (databaseUnit.IsOracle)
                 {
-
-                    object sqlBulkCopy;
-                    if (dbTransaction == null)
+                    uow.BeginTransaction();
+                    try
                     {
-                        sqlBulkCopy = ((Delegate)cacheFunc).DynamicInvoke(this.dbConnection);
+                        OpenDb();
+                        list.BatchExecution((tempList) =>
+                            OracleFastBatchInsert(tempList), 100000);
+                        uow.Commit();
                     }
-                    else
+                    catch
                     {
-                        var dbtype = Enum.Parse((Type)sqlBulkCopyOptionsType, "1");
-                        sqlBulkCopy = ((Delegate)cacheFunc3).DynamicInvoke(this.dbConnection, dbtype, dbTransaction);
+                        uow.RollBack();
+                        throw;
                     }
-
-                    sqlBulkCopy.SetPropertyValue("BatchSize", 1000);
-                    sqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
-                    var columnMappings = sqlBulkCopy.GetPropertyValue("ColumnMappings");
-
-                    if (SbUtil.CacheDictionary.TryGetValue("addColumnMappingMethodInfo", out var cacheAddColumnMappingMethodInfo))
+                }
+                else if (databaseUnit.IsSqlServer)
+                {
+                    if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate", out var cacheFunc)
+                        && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate3", out var cacheFunc3)
+                        && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyOptionsType", out var sqlBulkCopyOptionsType))
                     {
-                        var addMethod = ((MethodInfo)cacheAddColumnMappingMethodInfo);
-                        foreach (var mapping in internalResult.PropertyInfoMappings)
+    
+                        object sqlBulkCopy;
+                        if (dbTransaction == null)
                         {
-                            addMethod.Invoke(columnMappings, parameters: new object[2] { mapping.PropertyInfo.Name, mapping.ColumnName });
+                            sqlBulkCopy = ((Delegate)cacheFunc).DynamicInvoke(this.dbConnection);
                         }
-                    }
-
-                    var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
-                    if (SbUtil.CacheDelegateDictionary.TryGetValue("sqlBulkCopyWriteMethodDelegate",
-                            out var sqlBulkCopyWriteMethodAsyncDelegate))
-                    {
-                        sqlBulkCopyWriteMethodAsyncDelegate.DynamicInvoke(sqlBulkCopy,
-                            insertData);
-                    }
-
-                }
-                else if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegateErr", out object cacheException))
-                {
-                    throw new NotSupportedException("init error", cacheException as Exception);
-                }
-            }
-            else if (databaseUnit.IsMysql)
-            {
-
-                if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyType", out var cacheFunc) &&
-                    SbUtil.CacheDictionary.TryGetValue("mySqlBulkCopyColumnMappingType", out var mappingType))
-                {
-
-                    object mysqlBulkCopy = ((Type)cacheFunc).CreateInstance(new object[2] { dbConnection, dbTransaction });
-
-                    mysqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
-                    var columnMappings = mysqlBulkCopy.GetPropertyValue("ColumnMappings");
-
-                    if (SbUtil.CacheDelegateDictionary.TryGetValue("addColumnMappingMethodInfoDelegate",
-                            out var cacheAddColumnMappingMethodInfo))
-                    {
-
-                        for (int i = 0; i < internalResult.PropertyInfoMappings.Count; i++)
+                        else
                         {
-                            var property = internalResult.PropertyInfoMappings[i].PropertyInfo;
-                            var columnName = internalResult.PropertyInfoMappings[i].ColumnName;
-
-                            //continue;
-                            if (property.PropertyType.GetUnderlyingType() == typeof(Guid))
+                            var dbtype = Enum.Parse((Type)sqlBulkCopyOptionsType, "1");
+                            sqlBulkCopy = ((Delegate)cacheFunc3).DynamicInvoke(this.dbConnection, dbtype, dbTransaction);
+                        }
+    
+                        sqlBulkCopy.SetPropertyValue("BatchSize", 1000);
+                        sqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
+                        var columnMappings = sqlBulkCopy.GetPropertyValue("ColumnMappings");
+    
+                        if (SbUtil.CacheDictionary.TryGetValue("addColumnMappingMethodInfo", out var cacheAddColumnMappingMethodInfo))
+                        {
+                            var addMethod = ((MethodInfo)cacheAddColumnMappingMethodInfo);
+                            foreach (var mapping in internalResult.PropertyInfoMappings)
                             {
-                                var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
-                                    { i, "@tmp", $"{columnName} = unhex(@tmp)" });
-                                cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
-                            }
-                            else
-                            {
-                                var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
-                                    { i, columnName, null });
-                                cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
+                                addMethod.Invoke(columnMappings, parameters: new object[2] { mapping.PropertyInfo.Name, mapping.ColumnName });
                             }
                         }
+    
+                        var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
+                        if (SbUtil.CacheDelegateDictionary.TryGetValue("sqlBulkCopyWriteMethodDelegate",
+                                out var sqlBulkCopyWriteMethodAsyncDelegate))
+                        {
+                            sqlBulkCopyWriteMethodAsyncDelegate.DynamicInvoke(sqlBulkCopy,
+                                insertData);
+                        }
+    
                     }
-
-                    var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
-                    SbUtil.ReplaceDataTableColumnType<Guid, byte[]>(insertData, guid1 => guid1.ToByteArray());
-
-                    if (SbUtil.CacheDelegateDictionary.TryGetValue("mysqlBulkCopyWriteMethodDelegate", out var mysqlBulkCopyWriteMethodDelete))
+                    else if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegateErr", out object cacheException))
                     {
-                        var result = mysqlBulkCopyWriteMethodDelete.DynamicInvoke(mysqlBulkCopy, insertData);
+                        throw new NotSupportedException("init error", cacheException as Exception);
                     }
-
                 }
-                else if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyDelegateErr", out object cacheException))
+                else if (databaseUnit.IsMysql)
                 {
-                    throw new NotSupportedException("init error", cacheException as Exception);
+    
+                    if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyType", out var cacheFunc) &&
+                        SbUtil.CacheDictionary.TryGetValue("mySqlBulkCopyColumnMappingType", out var mappingType))
+                    {
+    
+                        object mysqlBulkCopy = ((Type)cacheFunc).CreateInstance(new object[2] { dbConnection, dbTransaction });
+    
+                        mysqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
+                        var columnMappings = mysqlBulkCopy.GetPropertyValue("ColumnMappings");
+    
+                        if (SbUtil.CacheDelegateDictionary.TryGetValue("addColumnMappingMethodInfoDelegate",
+                                out var cacheAddColumnMappingMethodInfo))
+                        {
+    
+                            for (int i = 0; i < internalResult.PropertyInfoMappings.Count; i++)
+                            {
+                                var property = internalResult.PropertyInfoMappings[i].PropertyInfo;
+                                var columnName = internalResult.PropertyInfoMappings[i].ColumnName;
+    
+                                //continue;
+                                if (property.PropertyType.GetUnderlyingType() == typeof(Guid))
+                                {
+                                    var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
+                                        { i, "@tmp", $"{columnName} = unhex(@tmp)" });
+                                    cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
+                                }
+                                else
+                                {
+                                    var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
+                                        { i, columnName, null });
+                                    cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
+                                }
+                            }
+                        }
+    
+                        var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
+                        SbUtil.ReplaceDataTableColumnType<Guid, byte[]>(insertData, guid1 => guid1.ToByteArray());
+    
+                        if (SbUtil.CacheDelegateDictionary.TryGetValue("mysqlBulkCopyWriteMethodDelegate", out var mysqlBulkCopyWriteMethodDelete))
+                        {
+                            var result = mysqlBulkCopyWriteMethodDelete.DynamicInvoke(mysqlBulkCopy, insertData);
+                        }
+    
+                    }
+                    else if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyDelegateErr", out object cacheException))
+                    {
+                        throw new NotSupportedException("init error", cacheException as Exception);
+                    }
+                }
+                else
+                {
+                    CloseDb();
+                    throw new NotSupportedException("not support dbtype:"+this);
                 }
             }
-            else
+            finally
             {
                 CloseDb();
-                throw new NotSupportedException("not support dbtype:"+this);
             }
-            CloseDb();
         }
 
 
@@ -487,26 +614,48 @@ namespace SummerBoot.Repository
         public override async Task UpdateAsync(List<T> list)
         {
             this.uow.BeginTransaction();
-            OpenDb();
-            foreach (var item in list)
+            try
             {
-                await UpdateAsync(item);
+                OpenDb();
+                foreach (var item in list)
+                {
+                    await UpdateAsync(item);
+                }
+                this.uow.Commit();
             }
-            CloseDb();
-            this.uow.Commit();
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            finally
+            {
+                CloseDb();
+            }
 
         }
 
         public override async Task DeleteAsync(List<T> list)
         {
             this.uow.BeginTransaction();
-            OpenDb();
-            foreach (var item in list)
+            try
             {
-                await DeleteAsync(item);
+                OpenDb();
+                foreach (var item in list)
+                {
+                    await DeleteAsync(item);
+                }
+                this.uow.Commit();
             }
-            CloseDb();
-            this.uow.Commit();
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override async Task<T> InsertAsync(T t)
@@ -518,106 +667,123 @@ namespace SummerBoot.Repository
             databaseUnit.OnBeforeInsert(t);
             var internalResult = InternalInsert(t);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-
-            if (databaseType == DatabaseType.Oracle || databaseType == DatabaseType.Pgsql)
+            try
             {
-                var dynamicParameters = new DynamicParameters(t);
-                if (internalResult.IdKeyPropertyInfo != null && !databaseUnit.IsDataMigrateMode)
+                OpenDb();
+    
+                if (databaseType == DatabaseType.Oracle || databaseType == DatabaseType.Pgsql)
                 {
-                    dynamicParameters.Add(internalResult.IdName, 0, dbType: DbType.Int32, direction: ParameterDirection.Output);
-                }
-
-                if (databaseType == DatabaseType.Pgsql)
-                {
-                    foreach (var dynamicParametersGetParamInfo in dynamicParameters.GetParamInfos)
+                    var dynamicParameters = new DynamicParameters(t);
+                    if (internalResult.IdKeyPropertyInfo != null && !databaseUnit.IsDataMigrateMode)
                     {
-                        if (dynamicParametersGetParamInfo.Value != null && dynamicParametersGetParamInfo.Value.ValueType != null && (dynamicParametersGetParamInfo.Value.ValueType.IsEnum || (dynamicParametersGetParamInfo.Value.ValueType.IsNullable() && Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType).IsEnum)))
+                        dynamicParameters.Add(internalResult.IdName, 0, dbType: DbType.Int32, direction: ParameterDirection.Output);
+                    }
+    
+                    if (databaseType == DatabaseType.Pgsql)
+                    {
+                        foreach (var dynamicParametersGetParamInfo in dynamicParameters.GetParamInfos)
                         {
-                            var enumType = dynamicParametersGetParamInfo.Value.ValueType.IsEnum ? dynamicParametersGetParamInfo.Value.ValueType : Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType);
-                            var enumUnderlyingType = Enum.GetUnderlyingType(enumType);
-                            if (dynamicParametersGetParamInfo.Value.Value != null)
+                            if (dynamicParametersGetParamInfo.Value != null && dynamicParametersGetParamInfo.Value.ValueType != null && (dynamicParametersGetParamInfo.Value.ValueType.IsEnum || (dynamicParametersGetParamInfo.Value.ValueType.IsNullable() && Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType).IsEnum)))
                             {
-                                if (enumUnderlyingType == typeof(int))
+                                var enumType = dynamicParametersGetParamInfo.Value.ValueType.IsEnum ? dynamicParametersGetParamInfo.Value.ValueType : Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType);
+                                var enumUnderlyingType = Enum.GetUnderlyingType(enumType);
+                                if (dynamicParametersGetParamInfo.Value.Value != null)
                                 {
-                                    dynamicParametersGetParamInfo.Value.Value =
-                                        Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
-                                    dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                                    if (enumUnderlyingType == typeof(int))
+                                    {
+                                        dynamicParametersGetParamInfo.Value.Value =
+                                            Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
+                                        dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                                    }
+                                    else if (enumUnderlyingType == typeof(uint))
+                                    {
+                                        dynamicParametersGetParamInfo.Value.Value =
+                                            Convert.ToUInt32(dynamicParametersGetParamInfo.Value.Value);
+                                        dynamicParametersGetParamInfo.Value.ValueType = typeof(uint);
+                                    }
+                                    else if (enumUnderlyingType == typeof(long))
+                                    {
+                                        dynamicParametersGetParamInfo.Value.Value =
+                                            Convert.ToInt64(dynamicParametersGetParamInfo.Value.Value);
+                                        dynamicParametersGetParamInfo.Value.ValueType = typeof(long);
+                                    }
+                                    else if (enumUnderlyingType == typeof(ulong))
+                                    {
+                                        dynamicParametersGetParamInfo.Value.Value =
+                                            Convert.ToUInt64(dynamicParametersGetParamInfo.Value.Value);
+                                        dynamicParametersGetParamInfo.Value.ValueType = typeof(ulong);
+                                    }
+                                    else
+                                    {
+                                        dynamicParametersGetParamInfo.Value.Value =
+                                            Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
+                                        dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                                    }
+    
                                 }
-                                else if (enumUnderlyingType == typeof(uint))
-                                {
-                                    dynamicParametersGetParamInfo.Value.Value =
-                                        Convert.ToUInt32(dynamicParametersGetParamInfo.Value.Value);
-                                    dynamicParametersGetParamInfo.Value.ValueType = typeof(uint);
-                                }
-                                else if (enumUnderlyingType == typeof(long))
-                                {
-                                    dynamicParametersGetParamInfo.Value.Value =
-                                        Convert.ToInt64(dynamicParametersGetParamInfo.Value.Value);
-                                    dynamicParametersGetParamInfo.Value.ValueType = typeof(long);
-                                }
-                                else if (enumUnderlyingType == typeof(ulong))
-                                {
-                                    dynamicParametersGetParamInfo.Value.Value =
-                                        Convert.ToUInt64(dynamicParametersGetParamInfo.Value.Value);
-                                    dynamicParametersGetParamInfo.Value.ValueType = typeof(ulong);
-                                }
-                                else
-                                {
-                                    dynamicParametersGetParamInfo.Value.Value =
-                                        Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
-                                    dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
-                                }
-
                             }
                         }
                     }
-                }
-
-                var sql = internalResult.Sql;
-                await dbConnection.ExecuteAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-
-                if (internalResult.IdKeyPropertyInfo != null)
-                {
-                    var id = dynamicParameters.Get<int>(internalResult.IdName);
-                    internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
-                }
-            }
-            else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql || databaseType == DatabaseType.Sqlite)
-            {
-                if (internalResult.IdKeyPropertyInfo != null)
-                {
-                    var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
-                    var dynamicParameters = new DynamicParameters(t);
-
-                    var multiResult = await dbConnection.QueryMultipleAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-                    var id = multiResult.Read<int>().FirstOrDefault();
-
-                    if (id != null)
+    
+                    var sql = internalResult.Sql;
+                    await dbConnection.ExecuteAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+    
+                    if (internalResult.IdKeyPropertyInfo != null)
                     {
+                        var id = dynamicParameters.Get<int>(internalResult.IdName);
                         internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
                     }
                 }
-                else
+                else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql || databaseType == DatabaseType.Sqlite)
                 {
-                    await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                    if (internalResult.IdKeyPropertyInfo != null)
+                    {
+                        var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
+                        var dynamicParameters = new DynamicParameters(t);
+    
+                        using var multiResult = await dbConnection.QueryMultipleAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                        var id = multiResult.Read<int>().FirstOrDefault();
+    
+                        if (id != null)
+                        {
+                            internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
+                        }
+                    }
+                    else
+                    {
+                        await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                    }
                 }
+    
+                return t;
             }
-
-            CloseDb();
-            return t;
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override async Task<List<T>> InsertAsync(List<T> list)
         {
             this.uow.BeginTransaction();
-            OpenDb();
-            foreach (var item in list)
+            try
             {
-                await InsertAsync(item);
+                OpenDb();
+                foreach (var item in list)
+                {
+                    await InsertAsync(item);
+                }
+                this.uow.Commit();
             }
-            CloseDb();
-            this.uow.Commit();
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            finally
+            {
+                CloseDb();
+            }
 
             return list;
         }
@@ -626,9 +792,15 @@ namespace SummerBoot.Repository
         {
             var internalResult = InternalGetAll();
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = (await dbConnection.QueryAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction)).ToList();
-            CloseDb();
+            try
+            {
+                OpenDb();
+                var result = (await dbConnection.QueryAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction)).ToList();
+            }
+            finally
+            {
+                CloseDb();
+            }
 
             return result;
         }
@@ -642,10 +814,16 @@ namespace SummerBoot.Repository
             databaseUnit.OnBeforeUpdate(t);
             var internalResult = InternalUpdate(t);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override async Task<int> DeleteAsync(Expression<Func<T, bool>> predicate)
@@ -666,20 +844,32 @@ namespace SummerBoot.Repository
         {
             var internalResult = InternalDelete(t);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public override async Task<T> GetAsync(object id)
         {
             DbQueryResult internalResult = InternalGet(id);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            var result = await dbConnection.QueryFirstOrDefaultAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
-            CloseDb();
-            return result;
+            try
+            {
+                OpenDb();
+                var result = await dbConnection.QueryFirstOrDefaultAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+                return result;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
 
@@ -702,116 +892,130 @@ namespace SummerBoot.Repository
 
             var internalResult = InternalFastInsert(list);
             databaseUnit.OnLogSqlInfo(internalResult);
-            OpenDb();
-            if (databaseUnit.IsOracle)
+            try
             {
-                uow.BeginTransaction();
                 OpenDb();
-                await list.BatchExecutionAsync(async (tempList) =>
+                if (databaseUnit.IsOracle)
                 {
-                    await OracleFastBatchInsertAsync(tempList);
-                }, 100000);
-                uow.Commit();
-            }
-            else if (databaseUnit.IsSqlServer)
-            {
-                if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate", out var cacheFunc)
-                    && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate3", out var cacheFunc3)
-                    && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyOptionsType", out var sqlBulkCopyOptionsType))
-                {
-                    object sqlBulkCopy;
-                    if (dbTransaction == null)
+                    uow.BeginTransaction();
+                    try
                     {
-                        sqlBulkCopy = ((Delegate)cacheFunc).DynamicInvoke(this.dbConnection);
-                    }
-                    else
-                    {
-                        var dbtype = Enum.Parse((Type)sqlBulkCopyOptionsType, "1");
-                        sqlBulkCopy = ((Delegate)cacheFunc3).DynamicInvoke(this.dbConnection, dbtype, dbTransaction);
-                    }
-
-                    sqlBulkCopy.SetPropertyValue("BatchSize", 1000);
-                    sqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
-                    var columnMappings = sqlBulkCopy.GetPropertyValue("ColumnMappings");
-
-                    if (SbUtil.CacheDictionary.TryGetValue("addColumnMappingMethodInfo", out var cacheAddColumnMappingMethodInfo))
-                    {
-                        var addMethod = ((MethodInfo)cacheAddColumnMappingMethodInfo);
-                        foreach (var mapping in internalResult.PropertyInfoMappings)
+                        OpenDb();
+                        await list.BatchExecutionAsync(async (tempList) =>
                         {
-                            addMethod.Invoke(columnMappings, parameters: new object[2] { mapping.PropertyInfo.Name, mapping.ColumnName });
+                            await OracleFastBatchInsertAsync(tempList);
+                        }, 100000);
+                        uow.Commit();
+                    }
+                    catch
+                    {
+                        uow.RollBack();
+                        throw;
+                    }
+                }
+                else if (databaseUnit.IsSqlServer)
+                {
+                    if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate", out var cacheFunc)
+                        && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegate3", out var cacheFunc3)
+                        && SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyOptionsType", out var sqlBulkCopyOptionsType))
+                    {
+                        object sqlBulkCopy;
+                        if (dbTransaction == null)
+                        {
+                            sqlBulkCopy = ((Delegate)cacheFunc).DynamicInvoke(this.dbConnection);
                         }
-                    }
-
-                    var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
-
-                    if (SbUtil.CacheDelegateDictionary.TryGetValue("sqlBulkCopyWriteMethodAsyncDelegate",
-                            out var sqlBulkCopyWriteMethodAsyncDelegate))
-                    {
-                        await (Task)sqlBulkCopyWriteMethodAsyncDelegate.DynamicInvoke(sqlBulkCopy,
-                            insertData);
-                    }
-                }
-                else if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegateErr", out object cacheException))
-                {
-                    throw new NotSupportedException("init error", cacheException as Exception);
-                }
-            }
-            else if (databaseUnit.IsMysql)
-            {
-
-                if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyType", out var cacheFunc) &&
-                    SbUtil.CacheDictionary.TryGetValue("mySqlBulkCopyColumnMappingType", out var mappingType))
-                {
-
-                    object mysqlBulkCopy = ((Type)cacheFunc).CreateInstance(new object[2] { dbConnection, dbTransaction });
-
-                    mysqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
-                    var columnMappings = mysqlBulkCopy.GetPropertyValue("ColumnMappings");
-                    var sw = new Stopwatch();
-
-                    if (SbUtil.CacheDelegateDictionary.TryGetValue("addColumnMappingMethodInfoDelegate",
-                            out var cacheAddColumnMappingMethodInfo))
-                    {
-
-                        for (int i = 0; i < internalResult.PropertyInfoMappings.Count; i++)
+                        else
                         {
-                            var property = internalResult.PropertyInfoMappings[i].PropertyInfo;
-                            var columnName = internalResult.PropertyInfoMappings[i].ColumnName;
-
-                            //continue;
-                            if (property.PropertyType.GetUnderlyingType() == typeof(Guid))
+                            var dbtype = Enum.Parse((Type)sqlBulkCopyOptionsType, "1");
+                            sqlBulkCopy = ((Delegate)cacheFunc3).DynamicInvoke(this.dbConnection, dbtype, dbTransaction);
+                        }
+    
+                        sqlBulkCopy.SetPropertyValue("BatchSize", 1000);
+                        sqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
+                        var columnMappings = sqlBulkCopy.GetPropertyValue("ColumnMappings");
+    
+                        if (SbUtil.CacheDictionary.TryGetValue("addColumnMappingMethodInfo", out var cacheAddColumnMappingMethodInfo))
+                        {
+                            var addMethod = ((MethodInfo)cacheAddColumnMappingMethodInfo);
+                            foreach (var mapping in internalResult.PropertyInfoMappings)
                             {
-                                var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
-                                    { i, "@tmp", $"{columnName} = unhex(@tmp)" });
-                                cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
-                            }
-                            else
-                            {
-                                var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
-                                    { i, columnName, null });
-                                cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
+                                addMethod.Invoke(columnMappings, parameters: new object[2] { mapping.PropertyInfo.Name, mapping.ColumnName });
                             }
                         }
+    
+                        var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
+    
+                        if (SbUtil.CacheDelegateDictionary.TryGetValue("sqlBulkCopyWriteMethodAsyncDelegate",
+                                out var sqlBulkCopyWriteMethodAsyncDelegate))
+                        {
+                            await (Task)sqlBulkCopyWriteMethodAsyncDelegate.DynamicInvoke(sqlBulkCopy,
+                                insertData);
+                        }
                     }
-
-                    var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
-                    SbUtil.ReplaceDataTableColumnType<Guid, byte[]>(insertData, guid1 => guid1.ToByteArray());
-
-                    if (SbUtil.CacheDelegateDictionary.TryGetValue("mysqlBulkCopyWriteMethodAsyncDelegate", out var mysqlBulkCopyWriteMethodAsyncDelegate))
+                    else if (SbUtil.CacheDictionary.TryGetValue("sqlBulkCopyDelegateErr", out object cacheException))
                     {
-                        var result =
-                            await (dynamic)mysqlBulkCopyWriteMethodAsyncDelegate.DynamicInvoke(mysqlBulkCopy,
-                                insertData, new CancellationToken());
+                        throw new NotSupportedException("init error", cacheException as Exception);
                     }
                 }
-                else if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyDelegateErr", out object cacheException))
+                else if (databaseUnit.IsMysql)
                 {
-                    throw new NotSupportedException("init error", cacheException as Exception);
+    
+                    if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyType", out var cacheFunc) &&
+                        SbUtil.CacheDictionary.TryGetValue("mySqlBulkCopyColumnMappingType", out var mappingType))
+                    {
+    
+                        object mysqlBulkCopy = ((Type)cacheFunc).CreateInstance(new object[2] { dbConnection, dbTransaction });
+    
+                        mysqlBulkCopy.SetPropertyValue("DestinationTableName", internalResult.Sql);
+                        var columnMappings = mysqlBulkCopy.GetPropertyValue("ColumnMappings");
+                        var sw = new Stopwatch();
+    
+                        if (SbUtil.CacheDelegateDictionary.TryGetValue("addColumnMappingMethodInfoDelegate",
+                                out var cacheAddColumnMappingMethodInfo))
+                        {
+    
+                            for (int i = 0; i < internalResult.PropertyInfoMappings.Count; i++)
+                            {
+                                var property = internalResult.PropertyInfoMappings[i].PropertyInfo;
+                                var columnName = internalResult.PropertyInfoMappings[i].ColumnName;
+    
+                                //continue;
+                                if (property.PropertyType.GetUnderlyingType() == typeof(Guid))
+                                {
+                                    var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
+                                        { i, "@tmp", $"{columnName} = unhex(@tmp)" });
+                                    cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
+                                }
+                                else
+                                {
+                                    var mappingParam = ((Type)mappingType).CreateInstance(new object[3]
+                                        { i, columnName, null });
+                                    cacheAddColumnMappingMethodInfo.DynamicInvoke(columnMappings, mappingParam);
+                                }
+                            }
+                        }
+    
+                        var insertData = list.ToDataTable(internalResult.PropertyInfoMappings.Select(it => it.PropertyInfo).ToList());
+                        SbUtil.ReplaceDataTableColumnType<Guid, byte[]>(insertData, guid1 => guid1.ToByteArray());
+    
+                        if (SbUtil.CacheDelegateDictionary.TryGetValue("mysqlBulkCopyWriteMethodAsyncDelegate", out var mysqlBulkCopyWriteMethodAsyncDelegate))
+                        {
+                            var result =
+                                await (dynamic)mysqlBulkCopyWriteMethodAsyncDelegate.DynamicInvoke(mysqlBulkCopy,
+                                    insertData, new CancellationToken());
+                        }
+                    }
+                    else if (SbUtil.CacheDictionary.TryGetValue("mysqlBulkCopyDelegateErr", out object cacheException))
+                    {
+                        throw new NotSupportedException("init error", cacheException as Exception);
+                    }
                 }
+    
             }
-
-            CloseDb();
+            finally
+            {
+                CloseDb();
+            }
         }
 
         private async Task OracleFastBatchInsertAsync(List<T> list)

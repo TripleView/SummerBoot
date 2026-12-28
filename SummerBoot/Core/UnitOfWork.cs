@@ -48,6 +48,10 @@ namespace SummerBoot.Core
 
         public void Commit()
         {
+            if (this.ActiveNumber <= 0)
+            {
+                return;
+            }
             this.ActiveNumber--;
             if (this.ActiveNumber == 0 && EnableUnitOfWork)
             {
@@ -59,9 +63,18 @@ namespace SummerBoot.Core
                 }
                 catch (Exception e)
                 {
-                    DbFactory.GetDbTransaction().Rollback();
+                    try
+                    {
+                        DbFactory.GetDbTransaction().Rollback();
+                    }
+                    catch (Exception innerException)
+                    {
+                        Logger.LogError("rollback failed", innerException);
+                    }
                     isCommitSuccess = false;
-                    Logger.LogError("提交事务失败", e);
+                    Logger.LogError("commit failed", e);
+                    //commit failure must be visible to callers, otherwise rolled-back data looks committed
+                    throw;
                 }
                 finally
                 {
@@ -90,6 +103,11 @@ namespace SummerBoot.Core
 
         public void RollBack()
         {
+            //?????????????,??ActiveNumber????OpenDb????????
+            if (this.ActiveNumber <= 0)
+            {
+                return;
+            }
             this.ActiveNumber--;
             if (this.ActiveNumber == 0 && EnableUnitOfWork)
             {

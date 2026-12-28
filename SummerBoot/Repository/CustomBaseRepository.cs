@@ -78,10 +78,13 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
 
     protected void CloseDb()
     {
-        if (uow.ActiveNumber == 0)
+        //OpenDb???dbConnection???null,finally???????
+        if (uow.ActiveNumber == 0 && dbConnection != null)
         {
-            dbConnection.Close();
-            dbConnection.Dispose();
+            var tempConnection = dbConnection;
+            dbConnection = null;
+            tempConnection.Close();
+            tempConnection.Dispose();
         }
     }
 
@@ -100,21 +103,32 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
     {
         DbQueryResult internalResult = InternalGet(id);
         LogSql(internalResult);
-        OpenDb();
-        var result = dbConnection.QueryFirstOrDefault<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.QueryFirstOrDefault<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public List<T> GetAll()
     {
         var internalResult = InternalGetAll();
         LogSql(internalResult);
-        OpenDb();
-        var result = dbConnection.Query<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction).ToList();
-        CloseDb();
-
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.Query<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction).ToList();
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
     protected DbQueryResult InternalUpdate(T updateEntity)
     {
@@ -130,44 +144,78 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         databaseUnit.OnBeforeUpdate(t);
         var internalResult = InternalUpdate(t);
         LogSql(internalResult);
-        OpenDb();
-        var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public void Update(List<T> list)
     {
         this.uow.BeginTransaction();
-        OpenDb();
-        foreach (var item in list)
+        try
         {
-            Update(item);
+            OpenDb();
+            foreach (var item in list)
+            {
+                Update(item);
+            }
+            this.uow.Commit();
         }
-        CloseDb();
-        this.uow.Commit();
+        catch
+        {
+            this.uow.RollBack();
+            throw;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public int Delete(T t)
     {
         var internalResult = InternalDelete(t);
         LogSql(internalResult);
-        OpenDb();
-        var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public void Delete(List<T> list)
     {
         this.uow.BeginTransaction();
-        OpenDb();
-        foreach (var item in list)
+        try
         {
-            Delete(item);
+            OpenDb();
+            foreach (var item in list)
+            {
+                Delete(item);
+            }
+            this.uow.Commit();
         }
-        CloseDb();
-        this.uow.Commit();
+        catch
+        {
+            this.uow.RollBack();
+            throw;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public int Delete(Expression<Func<T, bool>> predicate)
@@ -199,114 +247,134 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         databaseUnit.OnBeforeInsert(t);
         var internalResult = InternalInsert(t);
         LogSql(internalResult);
-        OpenDb();
-
-        if (databaseType == DatabaseType.Oracle)
+        try
         {
-            var dynamicParameters = internalResult.DynamicParameters;
-            if (internalResult.IdKeyPropertyInfo != null && !databaseUnit.IsDataMigrateMode)
+            OpenDb();
+    
+            if (databaseType == DatabaseType.Oracle)
             {
-                dynamicParameters.Add(internalResult.IdName, 0, dbType: System.Data.DbType.Int32, direction: ParameterDirection.Output);
-            }
-
-            var sql = internalResult.Sql;
-
-            dbConnection.Execute(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-
-            if (internalResult.IdKeyPropertyInfo != null)
-            {
-                var id = dynamicParameters.Get<int>(internalResult.IdName);
-                internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
-            }
-        }
-        else if (databaseType == DatabaseType.Pgsql)
-        {
-            var dynamicParameters = internalResult.DynamicParameters;
-            foreach (var dynamicParametersGetParamInfo in dynamicParameters.GetParamInfos)
-            {
-                if (dynamicParametersGetParamInfo.Value != null && dynamicParametersGetParamInfo.Value.ValueType != null && (dynamicParametersGetParamInfo.Value.ValueType.IsEnum || (dynamicParametersGetParamInfo.Value.ValueType.IsNullable() && Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType).IsEnum)))
+                var dynamicParameters = internalResult.DynamicParameters;
+                if (internalResult.IdKeyPropertyInfo != null && !databaseUnit.IsDataMigrateMode)
                 {
-                    var enumType = dynamicParametersGetParamInfo.Value.ValueType.IsEnum ? dynamicParametersGetParamInfo.Value.ValueType : Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType);
-                    var enumUnderlyingType = Enum.GetUnderlyingType(enumType);
-                    if (dynamicParametersGetParamInfo.Value.Value != null)
-                    {
-                        if (enumUnderlyingType == typeof(int))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
-                        }
-                        else if (enumUnderlyingType == typeof(uint))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToUInt32(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(uint);
-                        }
-                        else if (enumUnderlyingType == typeof(long))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToInt64(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(long);
-                        }
-                        else if (enumUnderlyingType == typeof(ulong))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToUInt64(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(ulong);
-                        }
-                        else
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
-                        }
-
-                    }
+                    dynamicParameters.Add(internalResult.IdName, 0, dbType: System.Data.DbType.Int32, direction: ParameterDirection.Output);
+                }
+    
+                var sql = internalResult.Sql;
+    
+                dbConnection.Execute(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+    
+                if (internalResult.IdKeyPropertyInfo != null)
+                {
+                    var id = dynamicParameters.Get<int>(internalResult.IdName);
+                    internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
                 }
             }
-            var sql = internalResult.Sql;
-            var id = dbConnection.QueryFirstOrDefault<int>(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-            if (internalResult.IdKeyPropertyInfo != null)
+            else if (databaseType == DatabaseType.Pgsql)
             {
-                internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
-            }
-        }
-        else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql || databaseType == DatabaseType.Sqlite)
-        {
-            if (internalResult.IdKeyPropertyInfo != null)
-            {
-                var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
-                var dynamicParameters = new DynamicParameters(t);
-
-                var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-                var id = multiResult.Read<int>().FirstOrDefault();
-
-                if (id != null)
+                var dynamicParameters = internalResult.DynamicParameters;
+                foreach (var dynamicParametersGetParamInfo in dynamicParameters.GetParamInfos)
+                {
+                    if (dynamicParametersGetParamInfo.Value != null && dynamicParametersGetParamInfo.Value.ValueType != null && (dynamicParametersGetParamInfo.Value.ValueType.IsEnum || (dynamicParametersGetParamInfo.Value.ValueType.IsNullable() && Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType).IsEnum)))
+                    {
+                        var enumType = dynamicParametersGetParamInfo.Value.ValueType.IsEnum ? dynamicParametersGetParamInfo.Value.ValueType : Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType);
+                        var enumUnderlyingType = Enum.GetUnderlyingType(enumType);
+                        if (dynamicParametersGetParamInfo.Value.Value != null)
+                        {
+                            if (enumUnderlyingType == typeof(int))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                            }
+                            else if (enumUnderlyingType == typeof(uint))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToUInt32(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(uint);
+                            }
+                            else if (enumUnderlyingType == typeof(long))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToInt64(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(long);
+                            }
+                            else if (enumUnderlyingType == typeof(ulong))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToUInt64(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(ulong);
+                            }
+                            else
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                            }
+    
+                        }
+                    }
+                }
+                var sql = internalResult.Sql;
+                var id = dbConnection.QueryFirstOrDefault<int>(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                if (internalResult.IdKeyPropertyInfo != null)
                 {
                     internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
                 }
             }
-            else
+            else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql || databaseType == DatabaseType.Sqlite)
             {
-                dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                if (internalResult.IdKeyPropertyInfo != null)
+                {
+                    var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
+                    var dynamicParameters = new DynamicParameters(t);
+    
+                    using var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                    var id = multiResult.Read<int>().FirstOrDefault();
+    
+                    if (id != null)
+                    {
+                        internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
+                    }
+                }
+                else
+                {
+                    dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                }
             }
+    
+            return t;
         }
-
-        CloseDb();
-        return t;
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public List<T> Insert(List<T> list)
     {
-        OpenDb();
-        this.uow.BeginTransaction();
-        foreach (var item in list)
+        try
         {
-            Insert(item);
+            this.uow.BeginTransaction();
+            try
+            {
+                OpenDb();
+                foreach (var item in list)
+                {
+                    Insert(item);
+                }
+                this.uow.Commit();
+            }
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            return list;
         }
-        this.uow.Commit();
-        CloseDb();
-        return list;
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public void FastBatchInsert(List<T> list)
@@ -325,9 +393,15 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         }
 
         //LogSql(internalResult);
-        OpenDb();
-        databaseSpecificProvider.FastBatchInsert(list);
-        CloseDb();
+        try
+        {
+            OpenDb();
+            databaseSpecificProvider.FastBatchInsert(list);
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     #endregion sync
@@ -338,10 +412,16 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
     {
         DbQueryResult internalResult = InternalGet(id);
         LogSql(internalResult);
-        OpenDb();
-        var result = await dbConnection.QueryFirstOrDefaultAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = await dbConnection.QueryFirstOrDefaultAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
     protected DbQueryResult InternalGetAll()
     {
@@ -352,11 +432,16 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
     {
         var internalResult = InternalGetAll();
         LogSql(internalResult);
-        OpenDb();
-        var result = (await dbConnection.QueryAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction)).ToList();
-        CloseDb();
-
-        return result;
+        try
+        {
+            OpenDb();
+            var result = (await dbConnection.QueryAsync<T>(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction)).ToList();
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<int> UpdateAsync(T t)
@@ -368,22 +453,39 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         databaseUnit.OnBeforeUpdate(t);
         var internalResult = InternalUpdate(t);
         LogSql(internalResult);
-        OpenDb();
-        var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task UpdateAsync(List<T> list)
     {
         this.uow.BeginTransaction();
-        OpenDb();
-        foreach (var item in list)
+        try
         {
-            await UpdateAsync(item);
+            OpenDb();
+            foreach (var item in list)
+            {
+                await UpdateAsync(item);
+            }
+            this.uow.Commit();
         }
-        CloseDb();
-        this.uow.Commit();
+        catch
+        {
+            this.uow.RollBack();
+            throw;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     protected DbQueryResult InternalDelete(T deleteEntity)
@@ -396,10 +498,16 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
     {
         var internalResult = InternalDelete(t);
         LogSql(internalResult);
-        OpenDb();
-        var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<int> DeleteAsync(Expression<Func<T, bool>> predicate)
@@ -419,13 +527,24 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
     public async Task DeleteAsync(List<T> list)
     {
         this.uow.BeginTransaction();
-        OpenDb();
-        foreach (var item in list)
+        try
         {
-            await DeleteAsync(item);
+            OpenDb();
+            foreach (var item in list)
+            {
+                await DeleteAsync(item);
+            }
+            this.uow.Commit();
         }
-        CloseDb();
-        this.uow.Commit();
+        catch
+        {
+            this.uow.RollBack();
+            throw;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<T> InsertAsync(T t)
@@ -437,114 +556,134 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         databaseUnit.OnBeforeInsert(t);
         var internalResult = InternalInsert(t);
         LogSql(internalResult);
-        OpenDb();
-
-        if (databaseType == DatabaseType.Oracle)
+        try
         {
-            var dynamicParameters = internalResult.DynamicParameters;
-            if (internalResult.IdKeyPropertyInfo != null && !databaseUnit.IsDataMigrateMode)
+            OpenDb();
+    
+            if (databaseType == DatabaseType.Oracle)
             {
-                dynamicParameters.Add(internalResult.IdName, 0, dbType: System.Data.DbType.Int32, direction: ParameterDirection.Output);
-            }
-
-            var sql = internalResult.Sql;
-
-            await dbConnection.ExecuteAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-
-            if (internalResult.IdKeyPropertyInfo != null)
-            {
-                var id = dynamicParameters.Get<int>(internalResult.IdName);
-                internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
-            }
-        }
-        else if (databaseType == DatabaseType.Pgsql)
-        {
-            var dynamicParameters = internalResult.DynamicParameters;
-            foreach (var dynamicParametersGetParamInfo in dynamicParameters.GetParamInfos)
-            {
-                if (dynamicParametersGetParamInfo.Value != null && dynamicParametersGetParamInfo.Value.ValueType != null && (dynamicParametersGetParamInfo.Value.ValueType.IsEnum || (dynamicParametersGetParamInfo.Value.ValueType.IsNullable() && Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType).IsEnum)))
+                var dynamicParameters = internalResult.DynamicParameters;
+                if (internalResult.IdKeyPropertyInfo != null && !databaseUnit.IsDataMigrateMode)
                 {
-                    var enumType = dynamicParametersGetParamInfo.Value.ValueType.IsEnum ? dynamicParametersGetParamInfo.Value.ValueType : Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType);
-                    var enumUnderlyingType = Enum.GetUnderlyingType(enumType);
-                    if (dynamicParametersGetParamInfo.Value.Value != null)
-                    {
-                        if (enumUnderlyingType == typeof(int))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
-                        }
-                        else if (enumUnderlyingType == typeof(uint))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToUInt32(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(uint);
-                        }
-                        else if (enumUnderlyingType == typeof(long))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToInt64(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(long);
-                        }
-                        else if (enumUnderlyingType == typeof(ulong))
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToUInt64(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(ulong);
-                        }
-                        else
-                        {
-                            dynamicParametersGetParamInfo.Value.Value =
-                                Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
-                            dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
-                        }
-
-                    }
+                    dynamicParameters.Add(internalResult.IdName, 0, dbType: System.Data.DbType.Int32, direction: ParameterDirection.Output);
+                }
+    
+                var sql = internalResult.Sql;
+    
+                await dbConnection.ExecuteAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+    
+                if (internalResult.IdKeyPropertyInfo != null)
+                {
+                    var id = dynamicParameters.Get<int>(internalResult.IdName);
+                    internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
                 }
             }
-            var sql = internalResult.Sql;
-            var id = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-            if (internalResult.IdKeyPropertyInfo != null)
+            else if (databaseType == DatabaseType.Pgsql)
             {
-                internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
-            }
-        }
-        else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql || databaseType == DatabaseType.Sqlite)
-        {
-            if (internalResult.IdKeyPropertyInfo != null)
-            {
-                var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
-                var dynamicParameters = new DynamicParameters(t);
-
-                var multiResult = await dbConnection.QueryMultipleAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-                var id = multiResult.Read<int>().FirstOrDefault();
-
-                if (id != null)
+                var dynamicParameters = internalResult.DynamicParameters;
+                foreach (var dynamicParametersGetParamInfo in dynamicParameters.GetParamInfos)
+                {
+                    if (dynamicParametersGetParamInfo.Value != null && dynamicParametersGetParamInfo.Value.ValueType != null && (dynamicParametersGetParamInfo.Value.ValueType.IsEnum || (dynamicParametersGetParamInfo.Value.ValueType.IsNullable() && Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType).IsEnum)))
+                    {
+                        var enumType = dynamicParametersGetParamInfo.Value.ValueType.IsEnum ? dynamicParametersGetParamInfo.Value.ValueType : Nullable.GetUnderlyingType(dynamicParametersGetParamInfo.Value.ValueType);
+                        var enumUnderlyingType = Enum.GetUnderlyingType(enumType);
+                        if (dynamicParametersGetParamInfo.Value.Value != null)
+                        {
+                            if (enumUnderlyingType == typeof(int))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                            }
+                            else if (enumUnderlyingType == typeof(uint))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToUInt32(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(uint);
+                            }
+                            else if (enumUnderlyingType == typeof(long))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToInt64(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(long);
+                            }
+                            else if (enumUnderlyingType == typeof(ulong))
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToUInt64(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(ulong);
+                            }
+                            else
+                            {
+                                dynamicParametersGetParamInfo.Value.Value =
+                                    Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
+                                dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
+                            }
+    
+                        }
+                    }
+                }
+                var sql = internalResult.Sql;
+                var id = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                if (internalResult.IdKeyPropertyInfo != null)
                 {
                     internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
                 }
             }
-            else
+            else if (databaseType == DatabaseType.SqlServer || databaseType == DatabaseType.Mysql || databaseType == DatabaseType.Sqlite)
             {
-                await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                if (internalResult.IdKeyPropertyInfo != null)
+                {
+                    var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
+                    var dynamicParameters = new DynamicParameters(t);
+    
+                    using var multiResult = await dbConnection.QueryMultipleAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
+                    var id = multiResult.Read<int>().FirstOrDefault();
+    
+                    if (id != null)
+                    {
+                        internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
+                    }
+                }
+                else
+                {
+                    await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+                }
             }
+    
+            return t;
         }
-
-        CloseDb();
-        return t;
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<List<T>> InsertAsync(List<T> list)
     {
-        OpenDb();
-        this.uow.BeginTransaction();
-        foreach (var item in list)
+        try
         {
-            await InsertAsync(item);
+            this.uow.BeginTransaction();
+            try
+            {
+                OpenDb();
+                foreach (var item in list)
+                {
+                    await InsertAsync(item);
+                }
+                this.uow.Commit();
+            }
+            catch
+            {
+                this.uow.RollBack();
+                throw;
+            }
+            return list;
         }
-        this.uow.Commit();
-        CloseDb();
-        return list;
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task FastBatchInsertAsync(List<T> list)
@@ -563,19 +702,33 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         }
 
         //LogSql(internalResult);
-        OpenDb();
-        if (IsSqlite)
+        try
         {
-            uow.BeginTransaction();
-            await InsertAsync(list);
-            uow.Commit();
+            if (IsSqlite)
+            {
+                uow.BeginTransaction();
+                try
+                {
+                    await InsertAsync(list);
+                    uow.Commit();
+                }
+                catch
+                {
+                    uow.RollBack();
+                    throw;
+                }
+            }
+            else
+            {
+                OpenDb();
+                await databaseSpecificProvider.FastBatchInsertAsync(list);
+            }
+    
         }
-        else
+        finally
         {
-            await databaseSpecificProvider.FastBatchInsertAsync(list);
+            CloseDb();
         }
-
-        CloseDb();
     }
 
     #endregion async
@@ -584,35 +737,97 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
 
     public List<TResult> QueryList<TResult>(string sql, object param = null)
     {
-        OpenDb();
-        var result = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public TResult QueryFirstOrDefault<TResult>(string sql, object param = null)
     {
-        OpenDb();
-        var result = dbConnection.QueryFirstOrDefault<TResult>(databaseUnit, sql, param, dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.QueryFirstOrDefault<TResult>(databaseUnit, sql, param, dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public int Execute(string sql, object param = null)
     {
-        OpenDb();
-        var result = dbConnection.Execute(databaseUnit, sql, param, dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = dbConnection.Execute(databaseUnit, sql, param, dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public Page<TResult> QueryPage<TResult>(string sql, Pageable pageParameter, object param = null)
     {
-        throw new NotImplementedException();
+        try
+        {
+            OpenDb();
+            var count = dbConnection.QueryFirstOrDefault<int>(databaseUnit, $"SELECT COUNT(*) FROM ({sql}) sb_page_count", param, dbTransaction);
+            var item = dbConnection.Query<TResult>(databaseUnit, sql, param, dbTransaction).ToList();
+            return BuildPage(item, count, pageParameter);
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
     public Page<TResult> QueryPageWithFullSql<TResult>(string pageSql, string countSql, object param = null)
     {
-        throw new NotImplementedException();
+        try
+        {
+            OpenDb();
+            var count = dbConnection.QueryFirstOrDefault<int>(databaseUnit, countSql, param, dbTransaction);
+            var item = dbConnection.Query<TResult>(databaseUnit, pageSql, param, dbTransaction).ToList();
+            var result = new Page<TResult>()
+            {
+                Data = item,
+                TotalCount = count,
+                TotalPages = count
+            };
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
+    }
+    private static Page<TResult> BuildPage<TResult>(List<TResult> item, int count, Pageable pageParameter)
+    {
+        var pageSize = pageParameter?.PageSize ?? item.Count;
+        var pageNumber = pageParameter?.PageNumber ?? 1;
+        var data = item;
+        if (pageParameter != null && pageSize > 0)
+        {
+            data = item.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToList();
+        }
+        return new Page<TResult>()
+        {
+            Data = data,
+            TotalCount = count,
+            PageSize = pageSize,
+            PageNumber = pageNumber,
+            TotalPages = pageSize > 0 ? (int)Math.Ceiling(count * 1.0 / pageSize) : 1
+        };
     }
     #endregion
 
@@ -620,53 +835,80 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
 
     public async Task<List<TResult>> QueryListAsync<TResult>(string sql, object param = null)
     {
-        OpenDb();
-        var result = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<TResult> QueryFirstOrDefaultAsync<TResult>(string sql, object param = null)
     {
-        OpenDb();
-        var result = await dbConnection.QueryFirstOrDefaultAsync<TResult>(databaseUnit, sql, param, dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = await dbConnection.QueryFirstOrDefaultAsync<TResult>(databaseUnit, sql, param, dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<int> ExecuteAsync(string sql, object param = null)
     {
-        OpenDb();
-        var result = await dbConnection.ExecuteAsync(databaseUnit, sql, param, dbTransaction);
-        CloseDb();
-        return result;
+        try
+        {
+            OpenDb();
+            var result = await dbConnection.ExecuteAsync(databaseUnit, sql, param, dbTransaction);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
 
     public async Task<Page<TResult>> QueryPageAsync<TResult>(string sql, Pageable pageParameter, object param = null)
     {
-        OpenDb();
-        var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, "", param, dbTransaction);
-        var item = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
-        CloseDb();
-        var result = new Page<TResult>()
+        try
         {
-            Data = item,
-            TotalPages = count
-        };
-        return result;
+            OpenDb();
+            var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, $"SELECT COUNT(*) FROM ({sql}) sb_page_count", param, dbTransaction);
+            var item = (await dbConnection.QueryAsync<TResult>(databaseUnit, sql, param, dbTransaction)).ToList();
+            var result = BuildPage(item, count, pageParameter);
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
     public async Task<Page<TResult>> QueryPageWithFullSqlAsync<TResult>(string pageSql, string countSql, object param = null)
     {
-        OpenDb();
-        var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, countSql, param, dbTransaction);
-        var item = (await dbConnection.QueryAsync<TResult>(databaseUnit, pageSql, param, dbTransaction)).ToList();
-        CloseDb();
-        var result = new Page<TResult>()
+        try
         {
-            Data = item,
-            TotalPages = count
-        };
-        return result;
+            OpenDb();
+            var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, countSql, param, dbTransaction);
+            var item = (await dbConnection.QueryAsync<TResult>(databaseUnit, pageSql, param, dbTransaction)).ToList();
+            var result = new Page<TResult>()
+            {
+                Data = item,
+                TotalCount = count,
+                TotalPages = count
+            };
+            return result;
+        }
+        finally
+        {
+            CloseDb();
+        }
     }
     #endregion
 }

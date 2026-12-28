@@ -646,4 +646,88 @@ public partial class RepositoryTest
         Assert.Equal(name, r1.a);
         Assert.Equal(2, r1.b);
     }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]
+    public async Task TestJoinOrderByThenByAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+        var orderDetailRepository = serviceProvider.GetService<IOrderDetailRepository>();
+
+        var name = GetRandomName();
+        var orderHeader = new OrderHeader()
+        {
+            CreateTime = DateTime.Now,
+            OrderNo = name,
+            State = 1
+        };
+        await orderHeaderRepository.InsertAsync(orderHeader);
+
+        var orderDetail1 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "A", Quantity = 30, State = 1 };
+        var orderDetail2 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "B", Quantity = 10, State = 1 };
+        var orderDetail3 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "C", Quantity = 20, State = 1 };
+        await orderDetailRepository.InsertAsync(orderDetail1);
+        await orderDetailRepository.InsertAsync(orderDetail2);
+        await orderDetailRepository.InsertAsync(orderDetail3);
+
+        var ids = await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .OrderBy(x => x.T2.Quantity)
+            .ThenBy(x => x.T2.Id)
+            .Select(x => x.T2.Id)
+            .ToListAsync();
+        Assert.Equal(3, ids.Count);
+        Assert.Equal(orderDetail2.Id, ids[0]);
+        Assert.Equal(orderDetail3.Id, ids[1]);
+        Assert.Equal(orderDetail1.Id, ids[2]);
+    }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]
+    public async Task TestJoinHavingCountAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+        var orderDetailRepository = serviceProvider.GetService<IOrderDetailRepository>();
+
+        var name = GetRandomName();
+        var orderHeader = new OrderHeader()
+        {
+            CreateTime = DateTime.Now,
+            OrderNo = name,
+            State = 1
+        };
+        await orderHeaderRepository.InsertAsync(orderHeader);
+
+        var orderDetail1 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "A", Quantity = 1, State = 1 };
+        var orderDetail2 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "B", Quantity = 1, State = 1 };
+        var orderDetail3 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "C", Quantity = 1, State = 1 };
+        var orderDetail4 = new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "D", Quantity = 2, State = 1 };
+        await orderDetailRepository.InsertAsync(orderDetail1);
+        await orderDetailRepository.InsertAsync(orderDetail2);
+        await orderDetailRepository.InsertAsync(orderDetail3);
+        await orderDetailRepository.InsertAsync(orderDetail4);
+
+        //只有Quantity=1的分组(3行)满足count>1，Quantity=2的分组(1行)被过滤
+        var r1 = await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .GroupBy(x => x.T2.Quantity)
+            .Having(x => x.Count() > 1)
+            .Select(x => new { a = x.Key, b = x.Count() })
+            .ToListAsync();
+        Assert.Single(r1);
+        Assert.Equal(1, r1[0].a);
+        Assert.Equal(3, r1[0].b);
+    }
 }

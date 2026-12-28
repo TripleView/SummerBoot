@@ -18,18 +18,30 @@ public class MysqlDatabaseSpecificProvider : DefaultDatabaseSpecificProvider, ID
     }
     public override void FastBatchInsert<T>(List<T> list)
     {
-        this.OpenDb();
-        var (mySqlBulkCopy, insertData) = GetCommand(list);
-        mySqlBulkCopy.WriteToServer(insertData);
-        this.CloseDb();
+        try
+        {
+            this.OpenDb();
+            var (mySqlBulkCopy, insertData) = GetCommand(list);
+            mySqlBulkCopy.WriteToServer(insertData);
+        }
+        finally
+        {
+            this.CloseDb();
+        }
     }
 
     public override async Task FastBatchInsertAsync<T>(List<T> list)
     {
-        this.OpenDb();
-        var (mySqlBulkCopy, insertData) = GetCommand(list);
-        await mySqlBulkCopy.WriteToServerAsync(insertData);
-        this.CloseDb();
+        try
+        {
+            this.OpenDb();
+            var (mySqlBulkCopy, insertData) = GetCommand(list);
+            await mySqlBulkCopy.WriteToServerAsync(insertData);
+        }
+        finally
+        {
+            this.CloseDb();
+        }
     }
 
     private (MySqlBulkCopy, DataTable) GetCommand<T>(List<T> list)

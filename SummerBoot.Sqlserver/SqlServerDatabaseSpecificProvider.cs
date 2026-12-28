@@ -17,18 +17,36 @@ public class SqlServerDatabaseSpecificProvider : DefaultDatabaseSpecificProvider
     }
     public override void FastBatchInsert<T>(List<T> list)
     {
-        this.OpenDb();
-        var (sqlBulkCopy, insertData) = GetCommand(list);
-        sqlBulkCopy.WriteToServer(insertData);
-        this.CloseDb();
+        try
+        {
+            this.OpenDb();
+            var (sqlBulkCopy, insertData) = GetCommand(list);
+            using (sqlBulkCopy)
+            {
+                sqlBulkCopy.WriteToServer(insertData);
+            }
+        }
+        finally
+        {
+            this.CloseDb();
+        }
     }
 
     public override async Task FastBatchInsertAsync<T>(List<T> list)
     {
-        this.OpenDb();
-        var (sqlBulkCopy, insertData) = GetCommand(list);
-        await sqlBulkCopy.WriteToServerAsync(insertData);
-        this.CloseDb();
+        try
+        {
+            this.OpenDb();
+            var (sqlBulkCopy, insertData) = GetCommand(list);
+            using (sqlBulkCopy)
+            {
+                await sqlBulkCopy.WriteToServerAsync(insertData);
+            }
+        }
+        finally
+        {
+            this.CloseDb();
+        }
     }
 
     private (SqlBulkCopy, DataTable) GetCommand<T>(List<T> list)

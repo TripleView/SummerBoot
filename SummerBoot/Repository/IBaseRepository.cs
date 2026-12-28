@@ -548,16 +548,22 @@ public class LambdaRepository<T> : ILambdaRepository<T>
 
     public T First()
     {
-        var callExpr = GetFirstMethodCallExpression();
-        var result = Provider.QueryFirstOrDefault<T>(callExpr);
+        var result = this.FirstOrDefault();
+        if (result == null)
+        {
+            throw new Exception("Sequence contains no matching element");
+        }
 
         return result;
     }
 
     public async Task<T> FirstAsync()
     {
-        var callExpr = GetFirstMethodCallExpression();
-        var result = await Provider.QueryFirstOrDefaultAsync<T>(callExpr);
+        var result = await this.FirstOrDefaultAsync();
+        if (result == null)
+        {
+            throw new Exception("Sequence contains no matching element");
+        }
 
         return result;
     }
@@ -584,12 +590,16 @@ public class LambdaRepository<T> : ILambdaRepository<T>
 
     public T FirstOrDefault()
     {
-        return this.First();
+        var callExpr = GetFirstMethodCallExpression();
+        var result = Provider.QueryFirstOrDefault<T>(callExpr);
+        return result;
     }
 
     public async Task<T> FirstOrDefaultAsync()
     {
-        return await this.FirstAsync();
+        var callExpr = GetFirstMethodCallExpression();
+        var result = await Provider.QueryFirstOrDefaultAsync<T>(callExpr);
+        return result;
     }
 
     private MethodCallExpression GetFirstOrDefaultMethodCallExpression(Expression<Func<T, bool>> predicate)

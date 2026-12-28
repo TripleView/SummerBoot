@@ -37,28 +37,33 @@ namespace SummerBoot.Feign.Nacos
         /// <returns></returns>
         private async void SendHeartBeats(object state)
         {
-            var cancellationToken= (CancellationToken)state;
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var nacosService= serviceProvider.GetService<INacosService>();
-            
-            var serviceName = NacosUtil.GetServiceName(nacosOption.GroupName, nacosOption.ServiceName);
-
-            var beatBody = new SendInstanceHeartBeatInstanceInfoDto()
-            {
-                Ip = ip,
-                Port = nacosOption.Port!.Value,
-                ServiceName = serviceName,
-                Cluster = "DEFAULT",
-                Scheduled = false,
-                Weight = nacosOption.Weight,
-                MetaData = new Dictionary<string, string>()
-                {
-                    {"protocol",nacosOption.Protocol}
-                }
-            };
+            var cancellationToken = (CancellationToken)state;
+            //async void ????????????,?????????;
+            //????????,???????????,?????????????
+            const int defaultBeatInterval = 30000;
+            var nextBeatInterval = defaultBeatInterval;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var nacosService = serviceProvider.GetService<INacosService>();
+
+                var serviceName = NacosUtil.GetServiceName(nacosOption.GroupName, nacosOption.ServiceName);
+
+                var beatBody = new SendInstanceHeartBeatInstanceInfoDto()
+                {
+                    Ip = ip,
+                    Port = nacosOption.Port!.Value,
+                    ServiceName = serviceName,
+                    Cluster = "DEFAULT",
+                    Scheduled = false,
+                    Weight = nacosOption.Weight,
+                    MetaData = new Dictionary<string, string>()
+                    {
+                        {"protocol", nacosOption.Protocol}
+                    }
+                };
+
                 var result = await nacosService.SendInstanceHeartBeat(new SendInstanceHeartBeatDto()
                 {
                     ServiceName = serviceName,
@@ -72,11 +77,23 @@ namespace SummerBoot.Feign.Nacos
                 });
 
                 logger.LogInformation($"{DateTime.Now},nacos Send Instance HeartBeat,result,{result.ClientBeatInterval}");
-                timer.Change(result.ClientBeatInterval, -1);
+                nextBeatInterval = result.ClientBeatInterval;
             }
             catch (Exception e)
             {
+                //????????????,????????
                 Console.WriteLine(e);
+            }
+            finally
+            {
+                try
+                {
+                    timer?.Change(nextBeatInterval, -1);
+                }
+                catch (Exception)
+                {
+                    //???????????,??
+                }
             }
         }
 

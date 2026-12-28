@@ -848,4 +848,240 @@ public partial class RepositoryTest
         Assert.Equal(name, r1.a);
         Assert.Equal(2, r1.b);
     }
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]    public async Task TestJoinOrderByThenBy4Async(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var joinTable1Repository = serviceProvider.GetService<IJoinTable1Repository>();
+        var joinTable2Repository = serviceProvider.GetService<IJoinTable2Repository>();
+        var joinTable3Repository = serviceProvider.GetService<IJoinTable3Repository>();
+        var joinTable4Repository = serviceProvider.GetService<IJoinTable4Repository>();
+        var name = GetRandomName();
+        var joinTable1 = new JoinTable1()
+        {
+            CreateTime = DateTime.Now,
+            Name = name,
+            OrderIndex = 1
+        };
+        await joinTable1Repository.InsertAsync(joinTable1);
+
+        var joinTable2 = new JoinTable2()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table1Id = joinTable1.Id
+        };
+        await joinTable2Repository.InsertAsync(joinTable2);
+
+        var joinTable3 = new JoinTable3()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table2Id = joinTable2.Id
+        };
+        await joinTable3Repository.InsertAsync(joinTable3);
+        var joinTable4_1 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 30,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_1);
+        var joinTable4_2 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 10,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_2);
+        var joinTable4_3 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 20,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_3);
+        var ids = await joinTable1Repository
+            .LeftJoin(joinTable2Repository, x => x.T1.Id == x.T2.Table1Id)
+            .LeftJoin(joinTable3Repository, x => x.T2.Id == x.T3.Table2Id)
+            .LeftJoin(joinTable4Repository, x => x.T3.Id == x.T4.Table3Id)
+            .Where(x => x.T1.Name == name)
+            .OrderBy(x => x.T4.OrderIndex)
+            .ThenBy(x => x.T4.Id)
+            .Select(x => x.T4.Id)
+            .ToListAsync();
+        Assert.Equal(3, ids.Count);
+        Assert.Equal(joinTable4_2.Id, ids[0]);
+        Assert.Equal(joinTable4_3.Id, ids[1]);
+        Assert.Equal(joinTable4_1.Id, ids[2]);
+    }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]    public async Task TestJoinHavingCount4Async(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var joinTable1Repository = serviceProvider.GetService<IJoinTable1Repository>();
+        var joinTable2Repository = serviceProvider.GetService<IJoinTable2Repository>();
+        var joinTable3Repository = serviceProvider.GetService<IJoinTable3Repository>();
+        var joinTable4Repository = serviceProvider.GetService<IJoinTable4Repository>();
+        var name = GetRandomName();
+        var joinTable1 = new JoinTable1()
+        {
+            CreateTime = DateTime.Now,
+            Name = name,
+            OrderIndex = 1
+        };
+        await joinTable1Repository.InsertAsync(joinTable1);
+
+        var joinTable2 = new JoinTable2()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table1Id = joinTable1.Id
+        };
+        await joinTable2Repository.InsertAsync(joinTable2);
+
+        var joinTable3 = new JoinTable3()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table2Id = joinTable2.Id
+        };
+        await joinTable3Repository.InsertAsync(joinTable3);
+        var joinTable4_1 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_1);
+        var joinTable4_2 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_2);
+        var joinTable4_3 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_3);
+        var joinTable4_4 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 2,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_4);
+        var r1 = await joinTable1Repository
+            .LeftJoin(joinTable2Repository, x => x.T1.Id == x.T2.Table1Id)
+            .LeftJoin(joinTable3Repository, x => x.T2.Id == x.T3.Table2Id)
+            .LeftJoin(joinTable4Repository, x => x.T3.Id == x.T4.Table3Id)
+            .Where(x => x.T1.Name == name)
+            .GroupBy(x => x.T4.OrderIndex)
+            .Having(x => x.Count() > 1)
+            .Select(x => new { a = x.Key, b = x.Count() })
+            .ToListAsync();
+        Assert.Single(r1);
+        Assert.Equal(1, r1[0].a);
+        Assert.Equal(3, r1[0].b);
+    }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]    public async Task TestJoinToPage4Async(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var joinTable1Repository = serviceProvider.GetService<IJoinTable1Repository>();
+        var joinTable2Repository = serviceProvider.GetService<IJoinTable2Repository>();
+        var joinTable3Repository = serviceProvider.GetService<IJoinTable3Repository>();
+        var joinTable4Repository = serviceProvider.GetService<IJoinTable4Repository>();
+        var name = GetRandomName();
+        var joinTable1 = new JoinTable1()
+        {
+            CreateTime = DateTime.Now,
+            Name = name,
+            OrderIndex = 1
+        };
+        await joinTable1Repository.InsertAsync(joinTable1);
+
+        var joinTable2 = new JoinTable2()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table1Id = joinTable1.Id
+        };
+        await joinTable2Repository.InsertAsync(joinTable2);
+
+        var joinTable3 = new JoinTable3()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table2Id = joinTable2.Id
+        };
+        await joinTable3Repository.InsertAsync(joinTable3);
+        var joinTable4_1 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_1);
+        var joinTable4_2 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 2,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_2);
+        var joinTable4_3 = new JoinTable4()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 3,
+            Table3Id = joinTable3.Id
+        };
+        await joinTable4Repository.InsertAsync(joinTable4_3);
+        var pageResult = await joinTable1Repository
+            .LeftJoin(joinTable2Repository, x => x.T1.Id == x.T2.Table1Id)
+            .LeftJoin(joinTable3Repository, x => x.T2.Id == x.T3.Table2Id)
+            .LeftJoin(joinTable4Repository, x => x.T3.Id == x.T4.Table3Id)
+            .Where(x => x.T1.Name == name)
+            .OrderBy(x => x.T4.OrderIndex)
+            .Select(x => x.T4.Id)
+            .ToPageAsync(new Pageable(1, 2));
+        Assert.Equal(2, pageResult.TotalPages);
+        Assert.Equal(2, pageResult.Data.Count);
+        Assert.Equal(joinTable4_1.Id, pageResult.Data.First());
+        Assert.Equal(joinTable4_2.Id, pageResult.Data[1]);
+    }
 }

@@ -214,7 +214,7 @@ namespace SummerBoot.Repository.Generator.Dialect.Sqlite
 
         public override List<string> GetAllTableNames()
         {
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
             var sql = @"SELECT name
                 FROM sqlite_master
                 WHERE type = 'table'

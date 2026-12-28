@@ -878,7 +878,8 @@ namespace SummerBoot.Test.DbExecute.Common
             };
             await orderHeaderRepository.InsertAsync(orderHeader2);
             var pageResult = await orderHeaderRepository.Where(x => x.OrderNo == orderNo).ToPageAsync(new Pageable(1, 10));
-            Assert.Equal(2, pageResult.TotalPages);
+            Assert.Equal(2, pageResult.TotalCount);
+            Assert.Equal(1, pageResult.TotalPages);
             Assert.Equal(orderNo, pageResult.Data[0].OrderNo);
             Assert.Equal(orderNo, pageResult.Data[1].OrderNo);
         }
@@ -950,6 +951,7 @@ namespace SummerBoot.Test.DbExecute.Common
             };
             await orderHeaderRepository.InsertAsync(orderHeader2);
             var pageResult = await orderHeaderRepository.Where(x => x.OrderNo == orderNo).Skip(1).Take(1).ToPageAsync();
+            Assert.Equal(2, pageResult.TotalCount);
             Assert.Equal(2, pageResult.TotalPages);
             Assert.Equal(orderNo, pageResult.Data[0].OrderNo);
         }
@@ -986,7 +988,8 @@ namespace SummerBoot.Test.DbExecute.Common
             };
             await orderHeaderRepository.InsertAsync(orderHeader2);
             var pageResult = await orderHeaderRepository.Where(x => x.OrderNo == orderNo).OrderBy(x => x.CustomerId).ToPageAsync(new Pageable(1, 10));
-            Assert.Equal(2, pageResult.TotalPages);
+            Assert.Equal(2, pageResult.TotalCount);
+            Assert.Equal(1, pageResult.TotalPages);
             Assert.Equal(1, pageResult.Data[0].CustomerId);
             Assert.Equal(2, pageResult.Data[1].CustomerId);
         }
@@ -3447,6 +3450,183 @@ namespace SummerBoot.Test.DbExecute.Common
 
             Assert.Equal(orderNo, r1.a);
             Assert.Equal(1L, r1.b);
+        }
+
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestBatchInsertUpdateDeleteAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var customerRepository = serviceProvider.GetService<ICustomerRepository>();
+            var name1 = GetRandomName();
+            var name2 = GetRandomName();
+            var list = new List<Customer>()
+            {
+                new Customer() { Name = name1 },
+                new Customer() { Name = name2 },
+                new Customer() { Name = GetRandomName() },
+            };
+            var insertResult = await customerRepository.InsertAsync(list);
+            Assert.Equal(3, insertResult.Count);
+            var dbList = await customerRepository.Where(it => it.Name == name1 || it.Name == name2).ToListAsync();
+            Assert.Equal(2, dbList.Count);
+
+            var name1New = GetRandomName();
+            foreach (var customer in dbList)
+            {
+                customer.Name = customer.Name == name1 ? name1New : customer.Name;
+            }
+            await customerRepository.UpdateAsync(dbList);
+            Assert.Equal(1, (await customerRepository.Where(it => it.Name == name1New).ToListAsync()).Count);
+
+            await customerRepository.DeleteAsync(dbList);
+            Assert.Empty(await customerRepository.Where(it => it.Name == name1New || it.Name == name2).ToListAsync());
+        }
+
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public void TestBatchInsertUpdateDelete(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var customerRepository = serviceProvider.GetService<ICustomerRepository>();
+            var name1 = GetRandomName();
+            var name2 = GetRandomName();
+            var list = new List<Customer>()
+            {
+                new Customer() { Name = name1 },
+                new Customer() { Name = name2 },
+            };
+            var insertResult = customerRepository.Insert(list);
+            Assert.Equal(2, insertResult.Count);
+            Assert.Equal(2, customerRepository.Where(it => it.Name == name1 || it.Name == name2).ToList().Count);
+
+            var name1New = GetRandomName();
+            foreach (var customer in list)
+            {
+                customer.Name = customer.Name == name1 ? name1New : customer.Name;
+            }
+            customerRepository.Update(list);
+            Assert.Equal(1, customerRepository.Where(it => it.Name == name1New).ToList().Count);
+
+            customerRepository.Delete(list);
+            Assert.Empty(customerRepository.Where(it => it.Name == name1New || it.Name == name2).ToList());
+        }
+
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestBatchEmptyListAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var customerRepository = serviceProvider.GetService<ICustomerRepository>();
+            var emptyList = new List<Customer>();
+            var countBefore = await customerRepository.CountAsync();
+
+            //空列表是无操作，不应抛异常也不应产生数据
+            await customerRepository.InsertAsync(emptyList);
+            await customerRepository.UpdateAsync(emptyList);
+            await customerRepository.DeleteAsync(emptyList);
+            customerRepository.Insert(emptyList);
+            customerRepository.Update(emptyList);
+            customerRepository.Delete(emptyList);
+
+            Assert.Equal(countBefore, await customerRepository.CountAsync());
+        }
+
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestBatchErrorRollBackAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var customerRepository = serviceProvider.GetService<ICustomerRepository>();
+            var name = GetRandomName();
+            var list = new List<Customer>()
+            {
+                new Customer() { Name = name },
+                null,
+            };
+
+            //批量中途抛异常时应回滚事务（第一行的插入被撤销）并释放连接
+            await Assert.ThrowsAnyAsync<Exception>(async () => await customerRepository.InsertAsync(list));
+
+            Assert.Empty(await customerRepository.Where(it => it.Name == name).ToListAsync());
+
+            //连接不能被泄漏：后续操作必须正常
+            var customer = new Customer() { Name = name };
+            await customerRepository.InsertAsync(customer);
+            var dbList = await customerRepository.Where(it => it.Name == name).ToListAsync();
+            Assert.Single(dbList);
+            Assert.Equal(customer.Id, dbList[0].Id);
+        }
+
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestTransactionErrorRollBackAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var customerRepository = serviceProvider.GetService<ICustomerRepository>();
+            var unitOfWork = serviceProvider.GetService<IUnitOfWork1>();
+            var name = GetRandomName();
+
+            try
+            {
+                unitOfWork.BeginTransaction();
+                await customerRepository.InsertAsync(new Customer() { Name = name });
+                await customerRepository.ExecuteAsync("this is not a valid sql");
+                unitOfWork.Commit();
+            }
+            catch (Exception)
+            {
+                unitOfWork.RollBack();
+            }
+
+            Assert.Empty(await customerRepository.Where(it => it.Name == name).ToListAsync());
+
+            //出错后连接必须已归还，事务内操作也要能正常提交
+            unitOfWork.BeginTransaction();
+            await customerRepository.InsertAsync(new Customer() { Name = name });
+            unitOfWork.Commit();
+            Assert.Single(await customerRepository.Where(it => it.Name == name).ToListAsync());
+        }
+
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGetByIdNotFoundAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var customerRepository = serviceProvider.GetService<ICustomerRepository>();
+
+            //不存在的id返回null
+            var notExist = await customerRepository.GetAsync(-123456);
+            Assert.Null(notExist);
+
+            //FirstAsync在没有数据时抛异常，FirstOrDefaultAsync返回null
+            var name = GetRandomName();
+            await Assert.ThrowsAnyAsync<Exception>(async () => await customerRepository.Where(it => it.Name == name).FirstAsync());
+            Assert.Null(await customerRepository.Where(it => it.Name == name).FirstOrDefaultAsync());
         }
     }
 }

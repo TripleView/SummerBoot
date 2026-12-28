@@ -36,18 +36,30 @@ namespace SummerBoot.Test.Oracle.Repository
 
         public async Task<Guid?> GetGuid()
         {
-            this.OpenDb();
-            var result = await this.QueryFirstOrDefaultAsync<Guid?>("select Guid2 from NULLABLETABLE");
-            this.CloseDb();
-            return result;
+            try
+            {
+                this.OpenDb();
+                var result = await this.QueryFirstOrDefaultAsync<Guid?>("select Guid2 from NULLABLETABLE");
+                return result;
+            }
+            finally
+            {
+                this.CloseDb();
+            }
         }
 
         public async Task<Guid?> GetGuidWithNullResult()
         {
-            this.OpenDb();
-            var result = await this.QueryFirstOrDefaultAsync<Guid?>("select Guid2 from NULLABLETABLE where 1=2");
-            this.CloseDb();
-            return result;
+            try
+            {
+                this.OpenDb();
+                var result = await this.QueryFirstOrDefaultAsync<Guid?>("select Guid2 from NULLABLETABLE where 1=2");
+                return result;
+            }
+            finally
+            {
+                this.CloseDb();
+            }
         }
     }
 

@@ -16,20 +16,36 @@ public class OracleDatabaseSpecificProvider : DefaultDatabaseSpecificProvider, I
     public override void FastBatchInsert<T>(List<T> list)
     {
         uow.BeginTransaction();
-        OpenDb();
-        list.BatchExecution(OracleFastBatchInsert, 100000);
-        uow.Commit();
+        try
+        {
+            OpenDb();
+            list.BatchExecution(OracleFastBatchInsert, 100000);
+            uow.Commit();
+        }
+        catch
+        {
+            uow.RollBack();
+            throw;
+        }
     }
 
     public override async Task FastBatchInsertAsync<T>(List<T> list)
     {
         uow.BeginTransaction();
-        OpenDb();
-        await list.BatchExecutionAsync(async (tempList) =>
+        try
         {
-            await OracleFastBatchInsertAsync(tempList);
-        }, 100000);
-        uow.Commit();
+            OpenDb();
+            await list.BatchExecutionAsync(async (tempList) =>
+            {
+                await OracleFastBatchInsertAsync(tempList);
+            }, 100000);
+            uow.Commit();
+        }
+        catch
+        {
+            uow.RollBack();
+            throw;
+        }
     }
 
     private OracleCommand GetCommand<T>(List<T> list)
@@ -72,12 +88,12 @@ public class OracleDatabaseSpecificProvider : DefaultDatabaseSpecificProvider, I
 
     private async Task OracleFastBatchInsertAsync<T>(List<T> list)
     {
-        var cmd = GetCommand(list);
+        using var cmd = GetCommand(list);
         var resultCount = await cmd.ExecuteNonQueryAsync(new CancellationToken());
     }
     private void OracleFastBatchInsert<T>(List<T> list)
     {
-        var cmd = GetCommand(list);
+        using var cmd = GetCommand(list);
         var resultCount = cmd.ExecuteNonQuery();
     }
     public override FastBatchQueryCondition GetBatchQueryCondition<T>(List<T> insertEntities)

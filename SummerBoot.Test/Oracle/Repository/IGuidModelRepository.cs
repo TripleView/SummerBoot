@@ -32,19 +32,31 @@ namespace SummerBoot.Test.Oracle.Repository
 
         public async Task<List<GuidModel>> GetListByNames(List<string> names)
         {
-            this.OpenDb();
-            var r = await this.QueryListAsync<GuidModel>("select * from GuidModel where Name in :names",
-                new { names = names });
-            this.CloseDb();
-            return r;
+            try
+            {
+                this.OpenDb();
+                var r = await this.QueryListAsync<GuidModel>("select * from GuidModel where Name in :names",
+                    new { names = names });
+                return r;
+            }
+            finally
+            {
+                this.CloseDb();
+            }
         }
         public async Task<TestReturnStruct> TestStructAsParameter(TestReturnStruct p)
         {
-            this.OpenDb();
-            var r = await this.QueryFirstOrDefaultAsync<TestReturnStruct>("select * from GuidModel where Name = :name",
-                p);
-            this.CloseDb();
-            return r;
+            try
+            {
+                this.OpenDb();
+                var r = await this.QueryFirstOrDefaultAsync<TestReturnStruct>("select * from GuidModel where Name = :name",
+                    p);
+                return r;
+            }
+            finally
+            {
+                this.CloseDb();
+            }
         }
     }
 

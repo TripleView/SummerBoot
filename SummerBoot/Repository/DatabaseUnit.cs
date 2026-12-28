@@ -516,7 +516,7 @@ namespace SummerBoot.Repository
             var nullableUnderlyingType = Nullable.GetUnderlyingType(type);
             var realType = nullableUnderlyingType ?? type;
             var nullableType = typeof(Nullable<>).MakeGenericType(realType);
-            this.InternalSetTypeHandler(type, t);
+            this.InternalSetTypeHandler(realType, t);
             this.InternalSetTypeHandler(nullableType, t);
         }
 

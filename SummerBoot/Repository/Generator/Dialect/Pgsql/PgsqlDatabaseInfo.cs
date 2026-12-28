@@ -262,7 +262,7 @@ namespace SummerBoot.Repository.Generator.Dialect.SqlServer
 
         public override List<string> GetAllTableNames()
         {
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
             var sql = @"SELECT tablename
                 FROM pg_tables
                 WHERE schemaname = 'public'";

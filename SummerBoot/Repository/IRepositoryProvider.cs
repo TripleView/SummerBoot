@@ -132,6 +132,31 @@ public class RepositoryProvider : IRepositoryProvider
         throw new NotSupportedException(expression.ToString());
     }
 
+    /// <summary>
+    /// 补全分页信息：总页数、总记录数、当前页、每页大小
+    /// </summary>
+    private static void FillPageInfo<T>(Page<T> page, WrapperExpression wrapperExpression)
+    {
+        var pageSize = wrapperExpression.Pageable?.PageSize ?? wrapperExpression.InternalPageable?.Take ?? 0;
+        if (pageSize <= 0)
+        {
+            return;
+        }
+
+        page.PageSize = pageSize;
+        if (wrapperExpression.Pageable != null)
+        {
+            page.PageNumber = wrapperExpression.Pageable.PageNumber;
+        }
+        else if (wrapperExpression.InternalPageable != null)
+        {
+            page.PageNumber = wrapperExpression.InternalPageable.Skip / pageSize + 1;
+        }
+
+        page.TotalCount = page.TotalCount == 0 ? page.TotalPages : page.TotalCount;
+        page.TotalPages = (int)Math.Ceiling(page.TotalCount * 1.0 / pageSize);
+    }
+
     public List<TResult> QueryList<TResult>(Expression expression)
     {
         var wrapperExpression = GetDbQueryResultByExpression(expression);
@@ -157,7 +182,9 @@ public class RepositoryProvider : IRepositoryProvider
         var countSql = wrapperExpression.CountSqlExpression.ToSql();
         var parameters = wrapperExpression.Parameters;
         LogSql(new SqlLogContext() { Sql = pageSql, Parameters = parameters, CountSql = countSql });
-        return Repository.QueryPageWithFullSql<TResult>(pageSql, countSql, parameters);
+        var result = Repository.QueryPageWithFullSql<TResult>(pageSql, countSql, parameters);
+        FillPageInfo(result, wrapperExpression);
+        return result;
     }
 
     public async Task<Page<TResult>> QueryPageAsync<TResult>(Expression expression)
@@ -167,6 +194,8 @@ public class RepositoryProvider : IRepositoryProvider
         var countSql = wrapperExpression.CountSqlExpression.ToSql();
         var parameters = wrapperExpression.Parameters;
         LogSql(new SqlLogContext() { Sql = pageSql, Parameters = parameters, CountSql = countSql });
-        return await Repository.QueryPageWithFullSqlAsync<TResult>(pageSql, countSql, parameters);
+        var result = await Repository.QueryPageWithFullSqlAsync<TResult>(pageSql, countSql, parameters);
+        FillPageInfo(result, wrapperExpression);
+        return result;
     }
 }

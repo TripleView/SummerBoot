@@ -244,14 +244,14 @@ namespace SummerBoot.Repository.Generator.Dialect.SqlServer
             {
                 return schema;
             }
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
             var result = dbConnection.QueryFirstOrDefault<string>(databaseUnit, "select SCHEMA_name()");
             return result;
         }
 
         public override List<string> GetAllTableNames()
         {
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
             var sql = @"SELECT TABLE_NAME
                         FROM INFORMATION_SCHEMA.TABLES
                         WHERE TABLE_TYPE = 'BASE TABLE'";

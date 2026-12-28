@@ -260,7 +260,7 @@ namespace SummerBoot.Repository.Generator.Dialect.Oracle
                 return schema;
             }
 
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
 
             var result = dbConnection.QueryFirstOrDefault<string>(databaseUnit, "select USERNAME  from user_users");
             return result;
@@ -268,7 +268,7 @@ namespace SummerBoot.Repository.Generator.Dialect.Oracle
 
         public override List<string> GetAllTableNames()
         {
-            var dbConnection = dbFactory.GetDbConnection();
+            using var dbConnection = dbFactory.GetDbConnection();
             var sql = @"SELECT TABLE_NAME  FROM USER_TABLES";
 
             var tableNames = dbConnection.Query<string>(databaseUnit, sql).ToList();

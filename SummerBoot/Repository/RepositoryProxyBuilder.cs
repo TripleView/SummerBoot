@@ -592,7 +592,16 @@ namespace SummerBoot.Repository
                 for (int i = 0; i < first.GetGenericArguments().Length; i++)
                 {
                     var firstItem = first.GetGenericArguments()[i];
-                    var secondItem = first.GetGenericArguments()[i];
+                    var secondItem = second.GetGenericArguments()[i];
+                    //????(?TResult)??????????????,???==??,?????
+                    if (firstItem.IsGenericParameter && secondItem.IsGenericParameter)
+                    {
+                        if (firstItem.Name != secondItem.Name)
+                        {
+                            return false;
+                        }
+                        continue;
+                    }
                     if (!CompareTwoParameterType(firstItem, secondItem))
                     {
                         return false;

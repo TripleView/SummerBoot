@@ -45,10 +45,12 @@ namespace SummerBoot.Repository
 
         protected void CloseDb()
         {
-            if (uow.ActiveNumber == 0)
+            if (uow.ActiveNumber == 0 && dbConnection != null)
             {
-                dbConnection.Close();
-                dbConnection.Dispose();
+                var tempConnection = dbConnection;
+                dbConnection = null;
+                tempConnection.Close();
+                tempConnection.Dispose();
             }
         }
 
@@ -105,31 +107,36 @@ namespace SummerBoot.Repository
                     throw new Exception("method argument must have pageable");
                 }
 
-                OpenDb();
-                var sql = selectAttribute.Sql;
-                sql = GetValueByConfiguration(sql);
-                if (!sql.Contains("order by", StringComparison.OrdinalIgnoreCase))
+                try
                 {
-                    throw new NotSupportedException("sql must contain order by clause");
+                    OpenDb();
+                    var sql = selectAttribute.Sql;
+                    sql = GetValueByConfiguration(sql);
+                    if (!sql.Contains("order by", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new NotSupportedException("sql must contain order by clause");
+                    }
+    
+                    var result = new Page<T>() { };
+                    var sqlSelectExpression = DbUtils.Parse(sql, databaseUnit.DbType);
+    
+                    var toPageOutputDto = new NewDbExpressionVisitor(databaseUnit).SqlSelectExpressionToPage(sqlSelectExpression, pageable);
+    
+                    dbArgs.Add(toPageOutputDto.DynamicParameters);
+                    var count = dbConnection.QueryFirstOrDefault<int>(databaseUnit, toPageOutputDto.CountSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction);
+                    var resultList = (dbConnection.Query<T>(databaseUnit, toPageOutputDto.PageSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction)).ToList();
+                    result.TotalPages = count;
+                    result.Data = resultList;
+    
+                    result.PageSize = pageable.PageSize;
+                    result.PageNumber = pageable.PageNumber;
+    
+                    return result;
                 }
-
-                var result = new Page<T>() { };
-                var sqlSelectExpression = DbUtils.Parse(sql, databaseUnit.DbType);
-
-                var toPageOutputDto = new NewDbExpressionVisitor(databaseUnit).SqlSelectExpressionToPage(sqlSelectExpression, pageable);
-
-                dbArgs.Add(toPageOutputDto.DynamicParameters);
-                var count = dbConnection.QueryFirstOrDefault<int>(databaseUnit, toPageOutputDto.CountSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction);
-                var resultList = (dbConnection.Query<T>(databaseUnit, toPageOutputDto.PageSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction)).ToList();
-                result.TotalPages = count;
-                result.Data = resultList;
-
-                result.PageSize = pageable.PageSize;
-                result.PageNumber = pageable.PageNumber;
-
-                CloseDb();
-
-                return result;
+                finally
+                {
+                    CloseDb();
+                }
             }
 
             throw new Exception("can not process method name:" + method.Name);
@@ -151,31 +158,36 @@ namespace SummerBoot.Repository
                     throw new Exception("method argument must have pageable");
                 }
 
-                OpenDb();
-                var sql = selectAttribute.Sql;
-                sql = GetValueByConfiguration(sql);
-                if (!sql.Contains("order by", StringComparison.OrdinalIgnoreCase))
+                try
                 {
-                    throw new NotSupportedException("sql must contain order by clause");
+                    OpenDb();
+                    var sql = selectAttribute.Sql;
+                    sql = GetValueByConfiguration(sql);
+                    if (!sql.Contains("order by", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new NotSupportedException("sql must contain order by clause");
+                    }
+    
+                    var result = new Page<T>() { };
+                    var sqlSelectExpression = DbUtils.Parse(sql, databaseUnit.DbType);
+    
+                    var toPageOutputDto = new NewDbExpressionVisitor(databaseUnit).SqlSelectExpressionToPage(sqlSelectExpression, pageable);
+    
+                    dbArgs.Add(toPageOutputDto.DynamicParameters);
+                    var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, toPageOutputDto.CountSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction);
+                    var resultList = (await dbConnection.QueryAsync<T>(databaseUnit, toPageOutputDto.PageSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction)).ToList();
+                    result.TotalPages = count;
+                    result.Data = resultList;
+    
+                    result.PageSize = pageable.PageSize;
+                    result.PageNumber = pageable.PageNumber;
+    
+                    return result;
                 }
-
-                var result = new Page<T>() { };
-                var sqlSelectExpression = DbUtils.Parse(sql, databaseUnit.DbType);
-
-                var toPageOutputDto = new NewDbExpressionVisitor(databaseUnit).SqlSelectExpressionToPage(sqlSelectExpression, pageable);
-
-                dbArgs.Add(toPageOutputDto.DynamicParameters);
-                var count = await dbConnection.QueryFirstOrDefaultAsync<int>(databaseUnit, toPageOutputDto.CountSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction);
-                var resultList = (await dbConnection.QueryAsync<T>(databaseUnit, toPageOutputDto.PageSqlSelectExpression.ToSql(databaseUnit.DbType), dbArgs, transaction: dbTransaction)).ToList();
-                result.TotalPages = count;
-                result.Data = resultList;
-
-                result.PageSize = pageable.PageSize;
-                result.PageNumber = pageable.PageNumber;
-
-                CloseDb();
-
-                return result;
+                finally
+                {
+                    CloseDb();
+                }
             }
 
             throw new Exception("can not process method name:" + method.Name);
@@ -200,21 +212,27 @@ namespace SummerBoot.Repository
                 var sql = selectAttribute.Sql;
                 sql = GetValueByConfiguration(sql);
 
-                OpenDb();
-                if (baseTypeIsSameReturnType)
+                try
                 {
-                    var queryResult = dbConnection.QueryFirstOrDefault<T>(databaseUnit, sql, dbArgs, transaction: dbTransaction);
-                    return queryResult;
-                }
-                else
-                {
-                    var queryResult = dbConnection.Query<TBaseType>(databaseUnit, sql, dbArgs, transaction: dbTransaction).ToList();
-                    if (targetType.IsCollection())
+                    OpenDb();
+                    if (baseTypeIsSameReturnType)
                     {
-                        return (T)(object)queryResult;
+                        var queryResult = dbConnection.QueryFirstOrDefault<T>(databaseUnit, sql, dbArgs, transaction: dbTransaction);
+                        return queryResult;
+                    }
+                    else
+                    {
+                        var queryResult = dbConnection.Query<TBaseType>(databaseUnit, sql, dbArgs, transaction: dbTransaction).ToList();
+                        if (targetType.IsCollection())
+                        {
+                            return (T)(object)queryResult;
+                        }
                     }
                 }
-                CloseDb();
+                finally
+                {
+                    CloseDb();
+                }
             }
 
             throw new Exception("can not process method name:" + method.Name);
@@ -239,20 +257,27 @@ namespace SummerBoot.Repository
                 var sql = selectAttribute.Sql;
                 sql = GetValueByConfiguration(sql);
 
-                OpenDb();
+                try
+                {
+                    OpenDb();
 
-                if (baseTypeIsSameReturnType)
-                {
-                    var queryResult = await dbConnection.QueryAsync<T>(databaseUnit, sql, dbArgs, transaction: dbTransaction);
-                    return queryResult.FirstOrDefault();
-                }
-                else
-                {
-                    var queryResult = (await dbConnection.QueryAsync<TBaseType>(databaseUnit, sql, dbArgs, transaction: dbTransaction)).ToList();
-                    if (targetType.IsCollection())
+                    if (baseTypeIsSameReturnType)
                     {
-                        return (T)(object)queryResult;
+                        var queryResult = await dbConnection.QueryAsync<T>(databaseUnit, sql, dbArgs, transaction: dbTransaction);
+                        return queryResult.FirstOrDefault();
                     }
+                    else
+                    {
+                        var queryResult = (await dbConnection.QueryAsync<TBaseType>(databaseUnit, sql, dbArgs, transaction: dbTransaction)).ToList();
+                        if (targetType.IsCollection())
+                        {
+                            return (T)(object)queryResult;
+                        }
+                    }
+                }
+                finally
+                {
+                    CloseDb();
                 }
             }
 
@@ -284,11 +309,16 @@ namespace SummerBoot.Repository
             var sql = updateAttribute != null ? updateAttribute.Sql : deleteAttribute.Sql;
             sql = GetValueByConfiguration(sql);
 
-            OpenDb();
-            var executeResult = dbConnection.Execute(databaseUnit, sql, dbArgs, transaction: dbTransaction);
-            CloseDb();
-
-            return executeResult;
+            try
+            {
+                OpenDb();
+                var executeResult = dbConnection.Execute(databaseUnit, sql, dbArgs, transaction: dbTransaction);
+                return executeResult;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
 
         public async Task<int> BaseExecuteReturnCountAsync(MethodInfo method, object[] args,
@@ -302,11 +332,16 @@ namespace SummerBoot.Repository
             if (deleteAttribute == null && updateAttribute == null) return 0;
             var sql = updateAttribute != null ? updateAttribute.Sql : deleteAttribute.Sql;
             sql = GetValueByConfiguration(sql);
-            OpenDb();
-            var executeResult = await dbConnection.ExecuteAsync(databaseUnit, sql, dbArgs, transaction: dbTransaction);
-            CloseDb();
-
-            return executeResult;
+            try
+            {
+                OpenDb();
+                var executeResult = await dbConnection.ExecuteAsync(databaseUnit, sql, dbArgs, transaction: dbTransaction);
+                return executeResult;
+            }
+            finally
+            {
+                CloseDb();
+            }
         }
         /// <summary>
         /// 获取实际参数值

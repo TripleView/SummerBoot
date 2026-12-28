@@ -32,7 +32,7 @@ internal class WrapperExpression : Expression
     /// 分页参数
     /// pagingParams
     /// </summary>
-    public Pageable Pageable { get; set; }
+    public IPageable Pageable { get; set; }
     /// <summary>
     /// 内部分页参数
     /// internal pagingParams

@@ -110,37 +110,47 @@ namespace SummerBoot.Repository.Core
             finally
             {
                 reader?.Dispose();
+                cmd?.Parameters.Clear();
+                cmd?.Dispose();
             }
         }
 
         private static IDbCommand SetUpDbCommand(IDbConnection dbConnection, DatabaseUnit databaseUnit, string sql, object param = null, IDbTransaction transaction = null, int? commandTimeout = null, CommandType? commandType = null, CancellationToken token = default)
         {
             var cmd = dbConnection.CreateCommand();
-            cmd.Init();
-
-            cmd.CommandType = commandType ?? CommandType.Text;
-            cmd.CommandTimeout = commandTimeout ?? databaseUnit.CommandTimeout;
-
-            if (transaction != null)
+            try
             {
-                cmd.Transaction = transaction;
+                        cmd.Init();
+            
+                        cmd.CommandType = commandType ?? CommandType.Text;
+                        cmd.CommandTimeout = commandTimeout ?? databaseUnit.CommandTimeout;
+            
+                        if (transaction != null)
+                        {
+                            cmd.Transaction = transaction;
+                        }
+            
+                        //设置参数
+                        DynamicParameters? dbParameters = null;
+                        if (param != null)
+                        {
+                            dbParameters = new DynamicParameters(param);
+                            cmd.SetUpParameter(dbParameters, databaseUnit, ref sql);
+                        }
+            
+                        if (databaseUnit.DebugSqlAction != null)
+                        {
+                            databaseUnit.DebugSqlAction(sql, dbParameters);
+                        }
+                        cmd.CommandText = databaseUnit.OnReplaceSql(sql);
+            
+                        return cmd;
             }
-
-            //设置参数
-            DynamicParameters? dbParameters = null;
-            if (param != null)
+            catch
             {
-                dbParameters = new DynamicParameters(param);
-                cmd.SetUpParameter(dbParameters, databaseUnit, ref sql);
+                cmd.Dispose();
+                throw;
             }
-
-            if (databaseUnit.DebugSqlAction != null)
-            {
-                databaseUnit.DebugSqlAction(sql, dbParameters);
-            }
-            cmd.CommandText = databaseUnit.OnReplaceSql(sql);
-
-            return cmd;
         }
 
         public static async Task<IEnumerable<T>> QueryAsync<T>(this IDbConnection dbConnection, DatabaseUnit databaseUnit, string sql, object param = null, IDbTransaction transaction = null, int? commandTimeout = null, CommandType? commandType = null, CancellationToken token = default)
@@ -169,13 +179,18 @@ namespace SummerBoot.Repository.Core
 
                 var func = GetDeserializer(typeof(T), reader, databaseUnit);
 
-                var result = ExecuteReaderSync<T>(reader, func);
+                var result = ExecuteReaderSync<T>(reader, func, cmd);
                 reader = null;
+                //cmd???????????,????????
+                cmd = null;
                 return result;
             }
             finally
             {
+                //????:???????,????
                 reader?.Dispose();
+                cmd?.Parameters.Clear();
+                cmd?.Dispose();
             }
         }
 
@@ -193,16 +208,25 @@ namespace SummerBoot.Repository.Core
             }
         }
 
-        private static IEnumerable<T> ExecuteReaderSync<T>(IDataReader reader, Func<IDataReader, object> func)
+        private static IEnumerable<T> ExecuteReaderSync<T>(IDataReader reader, Func<IDataReader, object> func, IDbCommand cmd = null)
         {
             var effectiveType = typeof(T);
-            using (reader)
+            try
             {
-                while (reader.Read())
+                using (reader)
                 {
-                    object val = func(reader);
-                    yield return GetValue<T>(reader, effectiveType, val);
+                    while (reader.Read())
+                    {
+                        object val = func(reader);
+                        yield return GetValue<T>(reader, effectiveType, val);
+                    }
                 }
+            }
+            finally
+            {
+                //????(????????)?????
+                cmd?.Parameters.Clear();
+                cmd?.Dispose();
             }
         }
 
@@ -235,7 +259,13 @@ namespace SummerBoot.Repository.Core
             }
             finally
             {
-
+                //???GridReader????,????reader?cmd,??????
+                if (cmd != null)
+                {
+                    reader?.Dispose();
+                    cmd.Parameters.Clear();
+                    cmd.Dispose();
+                }
             }
         }
 
@@ -279,7 +309,13 @@ namespace SummerBoot.Repository.Core
             }
             finally
             {
-
+                //???GridReader????,????reader?cmd,??????
+                if (cmd != null)
+                {
+                    reader?.Dispose();
+                    cmd.Parameters.Clear();
+                    cmd.Dispose();
+                }
             }
         }
 
@@ -684,7 +720,8 @@ namespace SummerBoot.Repository.Core
             }
             else
             {
-                var propertyType = paramInfo.ValueType ?? paramInfo.Value.GetType();
+                //Value?null?????????????,??????????NullReferenceException
+            var propertyType = paramInfo.ValueType ?? paramInfo.Value?.GetType() ?? throw new NotSupportedException($"parameter {paramInfo.Name} has null value, please specify its dbType or valueType");
 
                 if (propertyType.IsNullable())
                 {
@@ -1238,8 +1275,14 @@ namespace SummerBoot.Repository.Core
                     continue;
                 }
 
-                info.DataReaderIndex = tableColName.index;
-                result.Add(info);
+                //clone cache entry: DataReaderIndex is per-query state, mutating the shared cache races concurrent queries
+                result.Add(new MemberInfoCache()
+                {
+                    Name = info.Name,
+                    PropertyName = info.PropertyName,
+                    PropertyInfo = info.PropertyInfo,
+                    DataReaderIndex = tableColName.index
+                });
             }
 
             return result;
