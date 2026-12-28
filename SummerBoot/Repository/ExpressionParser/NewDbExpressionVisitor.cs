@@ -17,6 +17,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace SummerBoot.Repository.ExpressionParser;
 
@@ -81,7 +82,9 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         }
     }
 
-    private List<SqlExpression> _lastGroupByExpressions = new List<SqlExpression>();
+    private Stack<VisitorScope> scopes = new Stack<VisitorScope>();
+
+    private VisitorContext context = new VisitorContext();
 
     private static readonly ConcurrentDictionary<ExpressionType, string> nodeTypeMappings =
         new ConcurrentDictionary<ExpressionType, string>
@@ -280,9 +283,188 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     protected override Expression VisitLambda<T>(Expression<T> node)
     {
-        // 仅访问 lambda 的体（Body），不访问参数（Parameters）
-        var newBody = Visit(node.Body);
-        return newBody; // 保留原参数
+        try
+        {
+            var kind = GetVisitorScopeKind(node.Parameters[0].Type);
+            scopes.Push(new VisitorScope()
+            {
+                ScopeKind = kind,
+                ParameterExpression = node.Parameters[0]
+            });
+            // 仅访问 lambda 的体（Body），不访问参数（Parameters）
+            var newBody = Visit(node.Body);
+            return newBody; // 保留原参数
+        }
+        finally
+        {
+            scopes.Pop();
+        }
+    }
+
+    /// <summary>
+    /// 获取作用域类型
+    /// </summary>
+    /// <param name="parameterType"></param>
+    /// <returns></returns>
+    private VisitorScopeKind GetVisitorScopeKind(Type parameterType)
+    {
+        if (this.context.GroupKeyType != null && this.context.GroupKeyType == parameterType)
+        {
+            return VisitorScopeKind.GroupBy;
+        }
+
+        //groupBy里的select、having的lambda参数为IGroupContext<,>或IGrouping<,>，比如x=>x.Sum(y=>y.Id)>0
+        if (this.context.GroupKeyType != null && parameterType.IsGenericType)
+        {
+            var genericTypeDefinition = parameterType.GetGenericTypeDefinition();
+            var isGroupContextType = genericTypeDefinition == typeof(IGroupContext<,>) ||
+                                     genericTypeDefinition.FullName == "System.Linq.IGrouping`2";
+            if (isGroupContextType && parameterType.GetGenericArguments()[0] == this.context.GroupKeyType)
+            {
+                return VisitorScopeKind.GroupBy;
+            }
+        }
+
+        return VisitorScopeKind.Table;
+    }
+
+    /// <summary>
+    /// 判断是否为group by里的聚合函数，比如x.Sum(y=>y.Id)、x.Count()、x.Max(y=>y.T1.CustomerId)
+    /// </summary>
+    private bool TryVisitGroupAggregate(MethodCallExpression node, out Expression result)
+    {
+        result = null;
+        //实例方法形式，比如x.Sum(y => y.Id)，接收者在node.Object上
+        Expression receiver = node.Object;
+        //扩展方法形式，比如Enumerable.Max(x, y => y.T1.CustomerId)，接收者在第一个参数上
+        if (receiver == null && node.Arguments.Count > 0)
+        {
+            receiver = node.Arguments[0];
+        }
+
+        if (receiver is not ParameterExpression parameterExpression)
+        {
+            return false;
+        }
+
+        if (!scopes.Any(x => x.ScopeKind == VisitorScopeKind.GroupBy && x.ParameterExpression == parameterExpression))
+        {
+            return false;
+        }
+
+        var methodName = node.Method.Name;
+        var functionName = methodName;
+        if (methodName == nameof(Queryable.Average))
+        {
+            functionName = "Avg";
+        }
+
+        SqlExpression body;
+        var selectorArgument = node.Arguments.LastOrDefault(x => this.StripQuotes(x) is LambdaExpression);
+        if (selectorArgument != null)
+        {
+            var lambda = (LambdaExpression)this.StripQuotes(selectorArgument);
+            var columnExpression = this.Visit(lambda);
+            var columnSqlExpression = GetSqlExpression(columnExpression);
+            //count(y => y.T2.Id > 0)这种谓词形式，翻译为count(case when <条件> then 1 end)
+            if (methodName == nameof(Queryable.Count) && lambda.ReturnType == typeof(bool))
+            {
+                body = new SqlCaseExpression()
+                {
+                    DbType = dbType,
+                    Items = new List<SqlCaseItemExpression>()
+                    {
+                        new SqlCaseItemExpression()
+                        {
+                            DbType = dbType,
+                            Condition = ConvertBooleanValueToSqlBinaryExpression(columnSqlExpression),
+                            Value = GetSqlNumberExpression(1)
+                        }
+                    }
+                };
+            }
+            else
+            {
+                body = columnSqlExpression;
+            }
+        }
+        else if (methodName == nameof(Queryable.Count))
+        {
+            //比如x.Count()，没有选择器时，取group by的最后一列
+            body = this.context.GroupByColumns.Last();
+        }
+        else
+        {
+            return false;
+        }
+
+        var sqlFunctionCallExpression = new SqlFunctionCallExpression()
+        {
+            Name = new SqlIdentifierExpression()
+            {
+                Value = functionName
+            },
+            Arguments = new List<SqlExpression>()
+            {
+                body
+            }
+        };
+        result = GetWrapperExpression(sqlFunctionCallExpression);
+        return true;
+    }
+
+    /// <summary>
+    /// 解析group by里的key，比如x.Key、x.Key.OrderNo
+    /// </summary>
+    private bool TryVisitGroupKey(MemberExpression memberExpression, out Expression result)
+    {
+        result = null;
+
+        //x.Key这种形式，取group by的最后一列
+        if (memberExpression.Member.Name == "Key" &&
+            memberExpression.Expression is ParameterExpression parameterExpression)
+        {
+            if (!scopes.Any(x => x.ScopeKind == VisitorScopeKind.GroupBy && x.ParameterExpression == parameterExpression))
+            {
+                return false;
+            }
+
+            result = GetWrapperExpression(this.context.GroupByColumns.Last());
+            return true;
+        }
+
+        //x.Key.OrderNo这种形式，多列key时按成员名取对应的group by列
+        if (memberExpression.Expression is MemberExpression parentMemberExpression &&
+            parentMemberExpression.Member.Name == "Key" &&
+            parentMemberExpression.Expression is ParameterExpression parameterExpression2)
+        {
+            if (!scopes.Any(x => x.ScopeKind == VisitorScopeKind.GroupBy && x.ParameterExpression == parameterExpression2))
+            {
+                return false;
+            }
+
+            var memberName = memberExpression.Member.Name;
+            var keyProperties = this.context.GroupKeyType?.GetProperties() ?? Array.Empty<PropertyInfo>();
+            var index = -1;
+            for (var i = 0; i < keyProperties.Length; i++)
+            {
+                if (keyProperties[i].Name == memberName)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            if (index < 0 || index >= this.context.GroupByColumns.Count)
+            {
+                throw new NotSupportedException($"can not find group by key member {memberName}");
+            }
+
+            result = GetWrapperExpression(this.context.GroupByColumns[index]);
+            return true;
+        }
+
+        return false;
     }
 
     protected override Expression VisitMethodCall(MethodCallExpression node)
@@ -336,11 +518,18 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 lastMethodCallName = methodCallStack.Pop();
                 lastMethodCalls.Add(lastMethodCallName);
                 return result;
+            case nameof(RepositoryMethodsCache.Having):
+                //case nameof(QueryableMethodsExtension.OrWhere):
+                result = this.VisitHavingCall(node);
+                lastMethodCallName = methodCallStack.Pop();
+                lastMethodCalls.Add(lastMethodCallName);
+                return result;
             case nameof(Queryable.GroupBy):
 
                 result = this.VisitGroupByCall(node);
                 lastMethodCallName = methodCallStack.Pop();
                 lastMethodCalls.Add(lastMethodCallName);
+                
                 return result;
             case nameof(Queryable.OrderBy):
             case nameof(Queryable.OrderByDescending):
@@ -374,6 +563,13 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 lastMethodCalls.Add(lastMethodCallName);
                 return result;
             case nameof(Queryable.Count):
+                //group by里的聚合函数，比如x.Count(y => y.CreateTime)
+                if (TryVisitGroupAggregate(node, out var groupCountResult))
+                {
+                    lastMethodCallName = methodCallStack.Pop();
+                    lastMethodCalls.Add(lastMethodCallName);
+                    return groupCountResult;
+                }
                 //针对group by里的count单独处理
                 if (methodName == nameof(Queryable.Count) && LastMethodName == nameof(Queryable.GroupBy))
                 {
@@ -394,11 +590,18 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             case nameof(Queryable.Min):
             case nameof(Queryable.Sum):
             case nameof(Queryable.Average):
-                //针对group by里的count单独处理
-                if (LastMethodName == nameof(Queryable.GroupBy))
+                //group by里的聚合函数，比如x.Sum(y => y.Id)
+                if (TryVisitGroupAggregate(node, out var groupAggregateResult))
                 {
-                    break;
+                    lastMethodCallName = methodCallStack.Pop();
+                    lastMethodCalls.Add(lastMethodCallName);
+                    return groupAggregateResult;
                 }
+                //针对group by里的count单独处理
+                //if (LastMethodName == nameof(Queryable.GroupBy))
+                //{
+                //    break;
+                //}
 
                 result = this.VisitMaxMinSumAvgCall(node);
                 lastMethodCallName = methodCallStack.Pop();
@@ -421,7 +624,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             switch (methodName)
             {
                 case nameof(Queryable.Count):
-                    body = _lastGroupByExpressions.Last();
+                    body = this.context.GroupByColumns.Last();
                     break;
                 case nameof(Queryable.Max):
                 case nameof(Queryable.Min):
@@ -433,7 +636,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                     }
 
                     var lambda = (LambdaExpression)this.StripQuotes(node.Arguments[1]);
-                    var value = this.Visit(lambda.Body);
+                    var value = this.Visit(lambda);
                     body = GetSqlExpression(value);
                     break;
             }
@@ -877,7 +1080,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         if (firstOrDefaultCall.Arguments.Count == 2)
         {
             var lambda = (LambdaExpression)this.StripQuotes(firstOrDefaultCall.Arguments[1]);
-            var where = GetSqlExpression(this.Visit(lambda.Body));
+            var where = GetSqlExpression(this.Visit(lambda));
             var sqlSelectExpression = MergeWhereIntoMainSqlExpression(sqlExpression, where) as SqlSelectExpression;
             AddDefaultColumns(sqlSelectExpression);
             var r1 = ParsingPage(sqlSelectExpression, 0, 1);
@@ -902,7 +1105,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         if (deleteCall.Arguments.Count == 2)
         {
             var lambda = (LambdaExpression)this.StripQuotes(deleteCall.Arguments[1]);
-            var where = GetSqlExpression(this.Visit(lambda.Body));
+            var where = GetSqlExpression(this.Visit(lambda));
             if (sqlExpression is SqlDeleteExpression sqlDeleteExpression)
             {
                 sqlDeleteExpression.Where = where;
@@ -944,6 +1147,17 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                     };
                     sqlSelectItemExpression.Body = tempSqlPropertyExpression;
                     tempSqlPropertyExpression.Name = sqlSelectItemExpression.Alias ?? sqlIdentifierExpression.Clone();
+                }
+                //聚合函数列，比如count(p0.CreateTime) as b，在外层直接引用内层的别名
+                else if (sqlSelectItemExpression.Body is SqlFunctionCallExpression &&
+                         sqlSelectItemExpression.Alias != null)
+                {
+                    sqlSelectItemExpression.Body = new SqlPropertyExpression()
+                    {
+                        DbType = dbType,
+                        Table = tableAliasSqlIdentifierExpression,
+                        Name = sqlSelectItemExpression.Alias
+                    };
                 }
 
                 sqlSelectItemExpression.Alias = null;
@@ -1012,6 +1226,21 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     private SqlOrderByExpression BuildSqlOrderByExpression(SqlSelectQueryExpression sqlSelectQueryExpression)
     {
         var orderBy = new SqlOrderByExpression();
+        //group by的查询，排序列必须是group by里的列，否则SqlServer/Oracle会报错，比如ROW_NUMBER() over(order by p0.Id)
+        if (sqlSelectQueryExpression.GroupBy?.Items.HasValue() == true)
+        {
+            return new SqlOrderByExpression()
+            {
+                Items = new List<SqlOrderByItemExpression>()
+                {
+                    new SqlOrderByItemExpression()
+                    {
+                        Body = sqlSelectQueryExpression.GroupBy.Items.First().Clone()
+                    },
+                }
+            };
+        }
+
         TableInfo sqlInfo = null;
         if (sqlSelectQueryExpression.From is SqlTableExpression sqlTableExpression &&
             tableNameToTableInfoMap.TryGetValue(GetCacheKey(sqlTableExpression.Name.Value), out sqlInfo))
@@ -1202,7 +1431,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         if (countCall.Arguments.Count == 2)
         {
             var lambda = (LambdaExpression)this.StripQuotes(countCall.Arguments[1]);
-            var whereExpression = this.Visit(lambda.Body);
+            var whereExpression = this.Visit(lambda);
             where = GetSqlExpression(whereExpression);
             hasWhere = true;
         }
@@ -1361,19 +1590,23 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     public virtual Expression VisitMaxMinSumAvgCall(MethodCallExpression methodCall)
     {
         var methodName = methodCall.Method.Name;
+        Expression sourceExpression = null;
+        SqlExpression sourceSqlExpression = null;
 
-        var sourceExpression = this.Visit(methodCall.Arguments[0]);
-        var sourceSqlExpression = GetSqlExpression(sourceExpression);
         SqlExpression columnSqlExpression = null;
         if (methodCall.Arguments.Count == 2)
         {
+            sourceExpression = this.Visit(methodCall.Arguments[0]);
+            sourceSqlExpression = GetSqlExpression(sourceExpression);
             var lambda = (LambdaExpression)this.StripQuotes(methodCall.Arguments[1]);
-            var columnExpression = this.Visit(lambda.Body);
+            var columnExpression = this.Visit(lambda);
             columnSqlExpression = GetSqlExpression(columnExpression);
         }
         else
         {
-            throw new NotSupportedException(methodName);
+            var lambda = (LambdaExpression)this.StripQuotes(methodCall.Arguments[0]);
+            var columnExpression = this.Visit(lambda);
+            columnSqlExpression = GetSqlExpression(columnExpression);
         }
 
         var functionName = methodName;
@@ -1421,7 +1654,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         var arg0 = this.Visit(joinExpression.Arguments[0]);
         var arg1 = this.Visit(joinExpression.Arguments[1]);
         var lambda = (LambdaExpression)this.StripQuotes(joinExpression.Arguments[2]);
-        var arg2 = this.Visit(lambda.Body);
+        var arg2 = this.Visit(lambda);
         var r = GetSqlJoinExpression(GetSqlExpression(arg0), GetSqlExpression(arg1), joinType,
             GetSqlExpression(arg2) as SqlBinaryExpression);
         return GetWrapperExpression(r);
@@ -1531,7 +1764,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             var tempResult = this.Visit(whereCall.Arguments[0]);
             var sourceExpression = GetSqlExpression(tempResult);
             var lambda = (LambdaExpression)this.StripQuotes(whereCall.Arguments[1]);
-            var bodyExpression = this.Visit(lambda.Body);
+            var bodyExpression = this.Visit(lambda);
             var tempBodyExpression = GetSqlExpression(bodyExpression);
 
             tempBodyExpression = ConvertBooleanValueToSqlBinaryExpression(tempBodyExpression);
@@ -1540,6 +1773,85 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
             return GetWrapperExpression(r1);
         }
+    }
+
+    public virtual Expression VisitHavingCall(MethodCallExpression havingCall)
+    {
+        if (!havingCall.Method.IsGenericMethod)
+        {
+            throw new Exception("Having must be generic method");
+        }
+
+        var tempResult = this.Visit(havingCall.Arguments[0]);
+
+        //参数类型为IGroupContext<TKey,T>或IGrouping<TKey,...>，取出key类型做校验
+        var predicateParameterType = ((LambdaExpression)this.StripQuotes(havingCall.Arguments[1])).Parameters[0].Type;
+        var predicateKeyType = predicateParameterType.IsGenericType
+            ? predicateParameterType.GetGenericArguments()[0]
+            : predicateParameterType;
+
+        if (this.context.GroupKeyType != null && this.context.GroupKeyType != predicateKeyType)
+        {
+            throw new InvalidOperationException("Having 的参数类型与 GroupBy 的 key 类型不一致");
+        }
+
+        var sourceExpression = GetSqlExpression(tempResult);
+        var lambda = (LambdaExpression)this.StripQuotes(havingCall.Arguments[1]);
+        var bodyExpression = this.Visit(lambda);
+        var tempBodyExpression = GetSqlExpression(bodyExpression);
+
+        tempBodyExpression = ConvertBooleanValueToSqlBinaryExpression(tempBodyExpression);
+
+        var r1 = MergeHavingIntoMainSqlExpression(sourceExpression, tempBodyExpression);
+
+        return GetWrapperExpression(r1);
+    }
+
+    /// <summary>
+    /// 把having合并到主sqlExpression的group by里
+    /// </summary>
+    /// <param name="mainSqlExpression"></param>
+    /// <param name="having"></param>
+    /// <returns></returns>
+    /// <exception cref="NotSupportedException"></exception>
+    private SqlExpression MergeHavingIntoMainSqlExpression(SqlExpression mainSqlExpression, SqlExpression having)
+    {
+        if (mainSqlExpression is SqlSelectExpression
+        {
+            Query: SqlSelectQueryExpression sqlSelectQueryExpression
+        })
+        {
+            var groupBy = sqlSelectQueryExpression.GroupBy;
+            if (groupBy == null)
+            {
+                groupBy = new SqlGroupByExpression()
+                {
+                    DbType = this.dbType,
+                    Items = new List<SqlExpression>()
+                };
+                sqlSelectQueryExpression.GroupBy = groupBy;
+            }
+
+            if (groupBy.Having == null)
+            {
+                groupBy.Having = having;
+            }
+            else
+            {
+                groupBy.Having = new SqlBinaryExpression()
+                {
+                    Left = groupBy.Having,
+                    Operator = SqlBinaryOperator.And,
+                    Right = having
+                };
+            }
+        }
+        else
+        {
+            throw new NotSupportedException(nameof(MergeHavingIntoMainSqlExpression));
+        }
+
+        return mainSqlExpression;
     }
 
     /// <summary>
@@ -1568,9 +1880,9 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             }
         }
         else if (mainSqlExpression is SqlSelectExpression
-                 {
-                     Query: SqlSelectQueryExpression sqlSelectQueryExpression
-                 } sqlSelectExpression)
+        {
+            Query: SqlSelectQueryExpression sqlSelectQueryExpression
+        } sqlSelectExpression)
         {
             MergeWhereIntoMainSqlExpression(sqlSelectQueryExpression, where);
         }
@@ -1582,7 +1894,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     {
         var sourceExpression = this.Visit(whereCall.Arguments[0]);
         var lambda = (LambdaExpression)this.StripQuotes(whereCall.Arguments[1]);
-        var bodyExpression = this.Visit(lambda.Body);
+        var bodyExpression = this.Visit(lambda);
         var bodySqlExpression = GetSqlExpression(bodyExpression);
         SqlOrderByType orderByType;
         switch (whereCall.Method.Name)
@@ -1620,7 +1932,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     {
         var sourceExpression = this.Visit(selectCall.Arguments[0]);
         var lambda = (LambdaExpression)this.StripQuotes(selectCall.Arguments[1]);
-        var bodyResult = this.Visit(lambda.Body);
+        var bodyResult = this.Visit(lambda);
         var tableInfo = GetTableInfo(lambda.Body.Type);
         var sqlSelectItemExpressions = new List<SqlSelectItemExpression>();
         if (lambda.Body is ParameterExpression && bodyResult is WrapperExpression
@@ -1688,35 +2000,42 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     public virtual Expression VisitGroupByCall(MethodCallExpression groupByCall)
     {
+        if (!groupByCall.Method.IsGenericMethod)
+        {
+            throw new Exception("group by must be generic method");
+        }
         var sourceExpression = this.Visit(groupByCall.Arguments[0]);
         var lambda = (LambdaExpression)this.StripQuotes(groupByCall.Arguments[1]);
-        var bodyExpression = this.Visit(lambda.Body);
+        //用keySelector的返回类型作为key类型，兼容GroupBy<T, TKey>和GroupBy<T1, T2, TKey>等多种形态
+        this.context.GroupKeyType = lambda.ReturnType;
+        var bodyExpression = this.Visit(lambda);
         if (CheckIsHandled(bodyExpression))
         {
             return bodyExpression;
         }
 
         var sourceSqlExpression = GetSqlSelectQueryExpression(GetSqlExpression(sourceExpression));
+        if (sourceSqlExpression.GroupBy == null)
+        {
+            sourceSqlExpression.GroupBy = new SqlGroupByExpression()
+            {
+                DbType = this.dbType,
+                Items = new List<SqlExpression>()
+            };
+        }
         if (bodyExpression is WrapperExpression wrapperExpression)
         {
             if (wrapperExpression.SqlExpression != null)
             {
                 var bodySqlExpression = GetSqlExpression(bodyExpression);
-                _lastGroupByExpressions.Add(bodySqlExpression);
-                if (sourceSqlExpression.GroupBy == null)
-                {
-                    sourceSqlExpression.GroupBy = new SqlGroupByExpression()
-                    {
-                        DbType = this.dbType,
-                        Items = new List<SqlExpression>()
-                    };
-                }
+                this.context.GroupByColumns.Add(bodySqlExpression);
+
 
                 sourceSqlExpression.GroupBy.Items.Add(bodySqlExpression);
             }
             else if (wrapperExpression.SqlExpressions.HasValue())
             {
-                _lastGroupByExpressions.AddRange(wrapperExpression.SqlExpressions);
+                this.context.GroupByColumns.AddRange(wrapperExpression.SqlExpressions);
                 sourceSqlExpression?.GroupBy.Items.AddRange(wrapperExpression.SqlExpressions);
             }
         }
@@ -1915,7 +2234,9 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 };
                 return GetWrapperExpression(sqlSelectItemExpression);
             }
-            else if (MethodName == nameof(RepositoryMethodsCache.SetValue) || MethodName == nameof(Queryable.Where) ||
+            else if (MethodName == nameof(RepositoryMethodsCache.SetValue) ||
+                     MethodName == nameof(Queryable.Where) ||
+                     MethodName == nameof(RepositoryMethodsCache.Having)||
                      MethodName == nameof(Queryable.FirstOrDefault) || MethodName == nameof(Queryable.First) ||
                      MethodName == nameof(Queryable.Count))
             {
@@ -1929,6 +2250,10 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 var r1 = GetSqlVariableExpressionWithValueAndDynamicName(strValue);
 
                 return GetWrapperExpression(r1);
+            }
+            else
+            {
+                throw new NotSupportedException(constant.Value?.ToString());
             }
         }
         else if (constant.Value.IsNumeric())
@@ -2055,21 +2380,54 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     protected override Expression VisitMember(MemberExpression memberExpression)
     {
-        //区分groupBy,单独提取列名
-        if (MethodName == nameof(Queryable.Select) && LastMethodName == nameof(Queryable.GroupBy) &&
-            memberExpression.Expression is ParameterExpression groupByParameterExpression &&
-            groupByParameterExpression.Type.IsGenericType &&
-            groupByParameterExpression.Type.GetGenericTypeDefinition().FullName == "System.Linq.IGrouping`2")
+        if (memberExpression.Expression == null)
         {
-            if (memberExpression.Member.Name == "Key")
+            return base.VisitMember(memberExpression);
+        }
+
+        //group by里的key，比如x.Key、x.Key.OrderNo
+        if (TryVisitGroupKey(memberExpression, out var groupKeyResult))
+        {
+            return groupKeyResult;
+        }
+
+        if (scopes.Any())
+        {
+            var top = scopes.Peek();
+            if (top.ParameterExpression == memberExpression.Expression)
             {
-                var sqlSelectItemExpression = new SqlSelectItemExpression()
+                switch (top.ScopeKind)
                 {
-                    Body = _lastGroupByExpressions.Last()
-                };
-                return GetWrapperExpression(sqlSelectItemExpression);
+                    case VisitorScopeKind.GroupBy:
+                        break;
+                    case VisitorScopeKind.Table:
+                        if (memberExpression.Expression is ParameterExpression parameterExpression &&
+                            memberExpression.Member is PropertyInfo p2)
+                        {
+                            if (parameterExpression.Type?.Name.Contains("JoinCondition`") == true)
+                            {
+                                var tableInfo = GetTableInfo(p2.PropertyType);
+                                var tableNameKey = GetCacheKey(tableInfo.Name);
+                                tableNameToTableAliasMap.TryGetValue(tableNameKey, out var tableAlias);
+                                var sqlPropertyExpression =
+                                    GetSqlPropertyExpression(tableAlias, "*");
+                                return GetWrapperExpression(sqlPropertyExpression);
+                            }
+                            else
+                            {
+                                var sqlPropertyExpression =
+                                    GetSqlPropertyExpression(parameterExpression.Type, p2);
+                                var isIgnoreWhenUpdate = p2.GetCustomAttribute<IgnoreWhenUpdateAttribute>() != null;
+                                return GetWrapperExpression(sqlPropertyExpression, isIgnoreWhenUpdate: isIgnoreWhenUpdate);
+                            }
+                        }
+                        break;
+                    default:
+                        throw new Exception("not support");
+                }
             }
         }
+        //区分groupBy,单独提取列名，已迁移到TryVisitGroupKey方法里
 
         //解析静态值,例如dto里的参数，dto.Name
         if (IsNullableGetValue(memberExpression))

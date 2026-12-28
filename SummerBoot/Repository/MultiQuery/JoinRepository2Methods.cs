@@ -96,7 +96,7 @@ public static class JoinRepository2Methods
         throw new NotSupportedException("Only for expression translation.");
     }
 
-    public static IHavingStage<T1, T2, TKey> Having<T1, T2, TKey, TResult>(IHavingProvider<T1, T2, TKey> source, Expression<Func<IGrouping<TKey, JoinCondition<T1, T2>>, TResult>> predicate)
+    public static IHavingStage<T1, T2, TKey> Having<T1, T2, TKey>(IHavingProvider<T1, T2, TKey> source, Expression<Func<IGrouping<TKey, JoinCondition<T1, T2>>, bool>> predicate)
     {
         throw new NotSupportedException("Only for expression translation.");
     }
@@ -188,6 +188,6 @@ internal static class JoinRepository2MethodsCache
     public static readonly MethodInfo Having =
         typeof(JoinRepository2Methods)
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(m => m.Name == nameof(JoinRepository2Methods.Having) && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 4);
+            .Single(m => m.Name == nameof(JoinRepository2Methods.Having) && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 3);
 
 }

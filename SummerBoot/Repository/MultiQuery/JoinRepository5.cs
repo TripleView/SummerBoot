@@ -1,300 +1,294 @@
-//using System.Collections.Generic;
-//using System.Linq.Expressions;
-//using System.Linq;
-//using System.Reflection;
-//using System;
-//using System.Threading.Tasks;
+﻿using System.Collections.Generic;
+using System.Linq.Expressions;
+using System.Linq;
+using System.Reflection;
+using System;
+using System.Threading.Tasks;
 
-//namespace SummerBoot.Repository.MultiQuery;
+namespace SummerBoot.Repository.MultiQuery;
 
+public class JoinRepository<T1, T2, T3, T4, T5> : IJoinRepository<T1, T2, T3, T4, T5>
+{
+    public ISelectStage<TResult> Select<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var methodInfo = JoinRepository5MethodsCache.Select.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TResult));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(selector)
+        );
+        return new LambdaRepository<TResult>(callExpr, Provider);
+    }
 
-//public class JoinOrderRepository<T1, T2, T3, T4, T5> : JoinRepository<T1, T2, T3, T4, T5>, IJoinOrderRepository<T1, T2, T3, T4, T5>
-//{
-//    public JoinOrderRepository(ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>> source) : base(source)
-//    {
-//    }
-//    public IJoinOrderRepository<T1, T2, T3, T4, T5> ThenBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
-//    {
-//        var methodInfo = JoinRepository5MethodsCache.ThenBy.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
-//        var result = InternalOrderBy(keySelector, methodInfo);
-//        return result;
-//    }
+    public Expression Expression { get; }
+    public Type ElementType { get; }
+    public IRepositoryProvider Provider { get; }
 
-//    public IJoinOrderRepository<T1, T2, T3, T4, T5> ThenByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
-//    {
-//        var methodInfo = JoinRepository5MethodsCache.ThenByDescending.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
-//        var result = InternalOrderBy(keySelector, methodInfo);
-//        return result;
-//    }
-//}
+    public JoinRepository(Expression expression, IRepositoryProvider provider)
+    {
+        Expression = expression;
+        Provider = provider;
+    }
 
-//public class JoinRepository<T1, T2, T3, T4, T5> : IJoinRepository<T1, T2, T3, T4, T5>
-//{
-//    public ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>> Source { get; }
+    private MethodCallExpression GetCountMethodCallExpression(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
+    {
+        var methodInfo = JoinRepository5MethodsCache.Count.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(predicate)
+        );
+        return callExpr;
+    }
 
-//    public JoinRepository(ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>> source)
-//    {
-//        Source = source;
-//    }
+    public int Count(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
+    {
+        var callExpr = GetCountMethodCallExpression(predicate);
+        var result = Provider.QueryFirstOrDefault<int>(callExpr);
+        return result;
+    }
 
-//    public TResult Max<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Max);
-//        var result = Source.Provider.QueryFirstOrDefault<TResult>(callExpr);
-//        return result;
-//    }
+    public async Task<int> CountAsync(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
+    {
+        var callExpr = GetCountMethodCallExpression(predicate);
+        var result = await Provider.QueryFirstOrDefaultAsync<int>(callExpr);
+        return result;
+    }
 
-//    public TResult Min<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Min);
-//        var result = Source.Provider.QueryFirstOrDefault<TResult>(callExpr);
-//        return result;
-//    }
-//    public TResult Average<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Average);
-//        var result = Source.Provider.QueryFirstOrDefault<TResult>(callExpr);
-//        return result;
-//    }
+    private MethodCallExpression GetMaxOrMinOrSumOrAverageMethodCallExpression<TResult>(
+        Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector,
+        MethodInfo methodInfo
+    )
+    {
+        methodInfo = methodInfo.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TResult));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(selector)
+        );
+        return callExpr;
+    }
 
-//    public TResult Sum<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Sum);
-//        var result = Source.Provider.QueryFirstOrDefault<TResult>(callExpr);
-//        return result;
-//    }
+    public TResult Max<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Max);
+        var result = Provider.QueryFirstOrDefault<TResult>(callExpr);
+        return result;
+    }
 
-//    public async Task<TResult> MaxAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Max);
-//        var result = await Source.Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
-//        return result;
-//    }
+    public TResult Min<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Min);
+        var result = Provider.QueryFirstOrDefault<TResult>(callExpr);
+        return result;
+    }
 
-//    public async Task<TResult> MinAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Min);
-//        var result = await Source.Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
-//        return result;
-//    }
-//    public async Task<TResult> AverageAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Average);
-//        var result = await Source.Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
-//        return result;
-//    }
+    public TResult Average<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Average);
+        var result = Provider.QueryFirstOrDefault<TResult>(callExpr);
+        return result;
+    }
 
-//    public async Task<TResult> SumAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
-//            JoinRepository5MethodsCache.Sum);
-//        var result = await Source.Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
-//        return result;
-//    }
+    public TResult Sum<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Sum);
+        var result = Provider.QueryFirstOrDefault<TResult>(callExpr);
+        return result;
+    }
 
-//    private MethodCallExpression GetMaxOrMinOrSumOrAverageMethodCallExpression<TResult>(
-//        Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector,
-//        MethodInfo methodInfo
-//    )
-//    {
-//        methodInfo = methodInfo.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TResult));
-//        var callExpr = Expression.Call(
-//            null,
-//            methodInfo,
-//            Source.Expression,
-//            Expression.Quote(selector)
-//        );
-//        return callExpr;
-//    }
+    public async Task<TResult> MaxAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Max);
+        var result = await Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
+        return result;
+    }
 
+    public async Task<TResult> MinAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Min);
+        var result = await Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
+        return result;
+    }
 
-//    public IJoinGroupRepository<T1, T2, T3, T4, T5, TKey> GroupBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> selector)
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
-//        var methodInfo = JoinRepository5MethodsCache.GroupBy.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
-//        var callExpr = Expression.Call(
-//            null,
-//            methodInfo,
-//            Source.Expression,
-//            Expression.Quote(selector)
-//        );
-//        var r = Source.Provider.CreateQuery<ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>>>(callExpr);
-//        var result = new JoinGroupRepository<T1, T2, T3, T4, T5, TKey>(r);
-//        return result;
-//    }
+    public async Task<TResult> AverageAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Average);
+        var result = await Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
+        return result;
+    }
 
-//    public IJoinRepository<T1, T2, T3, T4, T5> Where(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
-//        var methodInfo = JoinRepository5MethodsCache.Where.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5));
-//        var callExpr = Expression.Call(
-//            null,
-//            methodInfo,
-//            Source.Expression,
-//            Expression.Quote(predicate)
-//        );
+    public async Task<TResult> SumAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
+    {
+        var callExpr = GetMaxOrMinOrSumOrAverageMethodCallExpression(selector,
+            JoinRepository5MethodsCache.Sum);
+        var result = await Provider.QueryFirstOrDefaultAsync<TResult>(callExpr);
+        return result;
+    }
 
-//        var r = Source.Provider.CreateQuery<ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>>>(callExpr);
-//        var result = new JoinRepository<T1, T2, T3, T4, T5>(r);
-//        return result;
-//    }
+    protected JoinRepository<T1, T2, T3, T4, T5> InternalOrderBy<TKey>(
+        Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector,
+        MethodInfo methodInfo
+    )
+    {
+        methodInfo = methodInfo.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(keySelector)
+        );
 
-//    public IJoinRepository<T1, T2, T3, T4, T5> WhereIf(bool condition, Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
-//    {
-//        if (condition)
-//        {
-//            return Where(predicate);
-//        }
+        var result = new JoinRepository<T1, T2, T3, T4, T5>(callExpr, Provider);
+        return result;
+    }
 
-//        return this;
-//    }
-//    public IJoinOrderRepository<T1, T2, T3, T4, T5> OrderBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
-//    {
-//        var methodInfo = JoinRepository5MethodsCache.OrderBy.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
-//        var result = InternalOrderBy(keySelector, methodInfo);
-//        return result;
-//    }
+    public IThenByStage<T1, T2, T3, T4, T5> ThenBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
+    {
+        var result = InternalOrderBy(keySelector,
+            JoinRepository5MethodsCache.ThenBy);
+        return result;
+    }
 
-//    public IJoinOrderRepository<T1, T2, T3, T4, T5> OrderByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
-//    {
-//        var methodInfo = JoinRepository5MethodsCache.OrderByDescending.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
-//        var result = InternalOrderBy(keySelector, methodInfo);
-//        return result;
-//    }
-    
-//    public IJoinRepository<T1, T2, T3, T4, T5, T6> LeftJoin<T6>(ILambdaRepository<T6> second, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on)
-//    {
-//        var methodInfo = JoinRepository6MethodsCache.LeftJoin.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6));
-//        return InternalJoin(second, on, methodInfo);
-//    }
+    public IThenByStage<T1, T2, T3, T4, T5> ThenByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
+    {
+        var result = InternalOrderBy(keySelector,
+            JoinRepository5MethodsCache.ThenByDescending);
+        return result;
+    }
 
-//    public IJoinRepository<T1, T2, T3, T4, T5, T6> RightJoin<T6>(ILambdaRepository<T6> second, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on)
-//    {
-//        var methodInfo = JoinRepository6MethodsCache.RightJoin.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6));
-//        return InternalJoin(second, on, methodInfo);
-//    }
+    public IWhereStage<T1, T2, T3, T4, T5> Where(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
+    {
+        var methodInfo = JoinRepository5MethodsCache.Where.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(predicate)
+        );
 
-//    public IJoinRepository<T1, T2, T3, T4, T5, T6> InnerJoin<T6>(ILambdaRepository<T6> second, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on)
-//    {
-//        var methodInfo = JoinRepository6MethodsCache.InnerJoin.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6));
-//        return InternalJoin(second, on, methodInfo);
-//    }
+        var result = new JoinRepository<T1, T2, T3, T4, T5>(callExpr, Provider);
+        return result;
+    }
 
-//    public ILambdaRepository<TResult> Select<TResult>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TResult>> selector)
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
+    public IWhereStage<T1, T2, T3, T4, T5> WhereIf(bool condition, Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
+    {
+        if (condition)
+        {
+            return Where(predicate);
+        }
 
-//        var methodInfo = JoinRepository5MethodsCache.Select.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TResult));
-//        var callExpr = Expression.Call(
-//       null,
-//       methodInfo,
-//       Source.Expression,
-//            Expression.Quote(selector)
-//        );
+        return this;
+    }
 
-//        var r = Source.Provider.CreateQuery<ILambdaRepository<TResult>>(callExpr);
-//        return r;
-//    }
-//    private MethodCallExpression GetCountMethodCallExpression(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
+    public IOrderByStage<T1, T2, T3, T4, T5> OrderBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
+    {
+        var result = InternalOrderBy(keySelector,
+            JoinRepository5MethodsCache.OrderBy);
+        return result;
+    }
 
-//        var methodInfo = JoinRepository5MethodsCache.Count.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5));
-//        var callExpr = Expression.Call(
-//            null,
-//            methodInfo,
-//            Source.Expression,
-//            Expression.Quote(predicate)
-//        );
-//        return callExpr;
-//    }
-//    public int Count(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
-//    {
-//        var callExpr = GetCountMethodCallExpression(predicate);
-//        var result = Source.Provider.QueryFirstOrDefault<int>(callExpr);
+    public IOrderByStage<T1, T2, T3, T4, T5> OrderByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
+    {
+        var result = InternalOrderBy(keySelector,
+            JoinRepository5MethodsCache.OrderByDescending);
+        return result;
+    }
 
-//        return result;
-//    }
+    public IGroupByStage<T1, T2, T3, T4, T5, TKey> GroupBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector)
+    {
+        var methodInfo = JoinRepository5MethodsCache.GroupBy.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(keySelector)
+        );
+        return new GroupRepository<T1, T2, T3, T4, T5, TKey>(callExpr, Provider);
+    }
+    public IJoinRepository<T1, T2, T3, T4, T5, T6> LeftJoin<T6>(ILambdaRepository<T6> table, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on)
+    {
+        return InternalJoin(table, on, JoinRepository6MethodsCache.LeftJoin);
+    }
 
-//    public async Task<int> CountAsync(Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, bool>> predicate)
-//    {
-//        var callExpr = GetCountMethodCallExpression(predicate);
-//        var result = await Source.Provider.QueryFirstOrDefaultAsync<int>(callExpr);
+    public IJoinRepository<T1, T2, T3, T4, T5, T6> RightJoin<T6>(ILambdaRepository<T6> table, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on)
+    {
+        return InternalJoin(table, on, JoinRepository6MethodsCache.RightJoin);
+    }
 
-//        return result;
-//    }
+    public IJoinRepository<T1, T2, T3, T4, T5, T6> InnerJoin<T6>(ILambdaRepository<T6> table, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on)
+    {
+        return InternalJoin(table, on, JoinRepository6MethodsCache.InnerJoin);
+    }
 
-//    protected IJoinOrderRepository<T1, T2, T3, T4, T5> InternalOrderBy<TKey>(
-//        Expression<Func<JoinCondition<T1, T2, T3, T4, T5>, TKey>> keySelector,
-//        MethodInfo methodInfo
-//    )
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
+    private IJoinRepository<T1, T2, T3, T4, T5, T6> InternalJoin<T6>(
+        ILambdaRepository<T6> joinTable,
+        Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on,
+        MethodInfo methodInfo
+    )
+    {
+        if (joinTable == null) throw new ArgumentNullException(nameof(joinTable));
+        if (on == null) throw new ArgumentNullException(nameof(on));
 
-//        var callExpr = Expression.Call(
-//          null,
-//            methodInfo,
-//            Source.Expression,
-//            Expression.Quote(keySelector)
-//        );
+        methodInfo = methodInfo.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            joinTable.Expression,
+            Expression.Quote(on));
 
-//        var r = Source.Provider.CreateQuery<ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>>>(callExpr);
-//        var result = new JoinOrderRepository<T1, T2, T3, T4, T5>(r);
-//        return result;
-//    }
+        var result = new JoinRepository<T1, T2, T3, T4, T5, T6>(callExpr, Provider);
+        return result;
+    }
+}
 
-//    protected IJoinRepository<T1, T2, T3, T4, T5, T6> InternalJoin<T6>(
-//        ILambdaRepository<T6> joinTable,
-//        Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> on,
-//        MethodInfo methodInfo
-//    )
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
-//        if (joinTable == null) throw new ArgumentNullException(nameof(joinTable));
-//        if (on == null) throw new ArgumentNullException(nameof(on));
+public class GroupRepository<T1, T2, T3, T4, T5, TKey> : IGroupByStage<T1, T2, T3, T4, T5, TKey>, IBaseLambdaRepository, IHavingStage<T1, T2, T3, T4, T5, TKey>
+{
+    public GroupRepository(Expression expression, IRepositoryProvider provider)
+    {
+        this.Expression = expression;
+        this.Provider = provider;
+    }
+    public IRepositoryProvider Provider { get; protected set; }
 
-//        var callExpr = Expression.Call(
-//            null,
-//            methodInfo,
-//            Source.Expression,
-//            joinTable.Expression,
-//            Expression.Quote(on)
-//        );
-//        var r = Source.Provider.CreateQuery<ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5, T6>>>(callExpr);
-//        var result = new JoinRepository<T1, T2, T3, T4, T5, T6>(r);
-//        return result;
-//    }
+    public Type ElementType => typeof(T1);
 
-//}
+    public ISelectStage<TResult> Select<TResult>(Expression<Func<IGrouping<TKey, JoinCondition<T1, T2, T3, T4, T5>>, TResult>> selector)
+    {
+        var methodInfo = JoinRepository5MethodsCache.GroupBySelect.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey), typeof(TResult));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(selector)
+        );
 
-//public class JoinGroupRepository<T1, T2, T3, T4, T5, TKey> : IJoinGroupRepository<T1, T2, T3, T4, T5, TKey>
-//{
-//    public ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>> Source { get; }
+        return new LambdaRepository<TResult>(callExpr, Provider);
+    }
 
-//    public JoinGroupRepository(ILambdaRepository<JoinCondition<T1, T2, T3, T4, T5>> source)
-//    {
-//        Source = source;
-//    }
-//    public ILambdaRepository<TResult> Select<TResult>(Expression<Func<IGrouping<TKey, JoinCondition<T1, T2, T3, T4, T5>>, TResult>> selector)
-//    {
-//        if (Source == null) throw new ArgumentNullException(nameof(Source));
+    public Expression Expression { get; protected set; }
 
-//        var methodInfo = JoinRepository5MethodsCache.GroupBySelect.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey), typeof(TResult));
-//        var callExpr = Expression.Call(
-//            null,
-//            methodInfo,
-//            Source.Expression,
-//            Expression.Quote(selector)
-//        );
+    public IHavingStage<T1, T2, T3, T4, T5, TKey> Having(Expression<Func<IGrouping<TKey, JoinCondition<T1, T2, T3, T4, T5>>, bool>> predicate)
+    {
+        var methodInfo = JoinRepository5MethodsCache.Having.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(TKey));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression,
+            Expression.Quote(predicate)
+        );
 
-//        var r = Source.Provider.CreateQuery<ILambdaRepository<TResult>>(callExpr);
-//        return r;
-//    }
-//}
+        return new GroupRepository<T1, T2, T3, T4, T5, TKey>(callExpr, Provider);
+    }
+}

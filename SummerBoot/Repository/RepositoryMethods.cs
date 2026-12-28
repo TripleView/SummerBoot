@@ -14,7 +14,7 @@ internal static class RepositoryMethods
         throw new NotSupportedException("Only for expression translation.");
     }
 
-    public static IHavingStage<T, TKey> Having<T, TKey>(IHavingProvider<T, TKey> source, Expression<Func<IGrouping<TKey, T>, bool>> predicate)
+    public static IHavingStage<T, TKey> Having<T, TKey>(IHavingProvider<T, TKey> source, Expression<Func<IGroupContext<TKey, T>, bool>> predicate)
     {
         throw new NotSupportedException("Only for expression translation.");
     }
@@ -62,7 +62,7 @@ internal static class RepositoryMethods
         throw new NotSupportedException("Only for expression translation.");
     }
 
-    public static ISelectStage<TResult> Select<T, TKey, TResult>(IGroupBySelectProvider<T, TKey> source, Expression<Func<IGrouping<TKey, T>, TResult>> selector)
+    public static ISelectStage<TResult> Select<T, TKey, TResult>(IGroupBySelectProvider<T, TKey> source, Expression<Func<IGroupContext<TKey, T>, TResult>> selector)
     {
         throw new NotSupportedException("Only for expression translation.");
     }
@@ -119,7 +119,7 @@ internal static class RepositoryMethods
     }
 
     /// <summary>
-    /// Éú³É¾­¹ı·ÖÒ³µÄ½á¹û
+    /// ç”Ÿæˆç»è¿‡åˆ†é¡µçš„ç»“æœ
     /// </summary>
     /// <returns></returns>
     public static Page<T> ToPage<T>(IExecuteProvider<T> source, IPageable pageable)
@@ -128,7 +128,7 @@ internal static class RepositoryMethods
     }
 
     /// <summary>
-    /// Éú³É¾­¹ı·ÖÒ³µÄ½á¹û
+    /// ç”Ÿæˆç»è¿‡åˆ†é¡µçš„ç»“æœ
     /// </summary>
     /// <returns></returns>
     public static Page<T> ToPage<T>(IExecuteProvider<T> source)

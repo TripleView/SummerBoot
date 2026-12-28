@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Mvc;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,21 +9,8 @@ using System.Xml.Linq;
 
 namespace SummerBoot.Repository.MultiQuery;
 
-public interface IJoinRepository<T1, T2, T3>
+public interface IExecuteProvider<T1, T2, T3> : IBaseLambdaRepository
 {
-    IJoinRepository<T1, T2, T3, T4> LeftJoin<T4>(ILambdaRepository<T4> table, Expression<Func<JoinCondition<T1, T2, T3, T4>, bool>> on);
-    IJoinRepository<T1, T2, T3, T4> RightJoin<T4>(ILambdaRepository<T4> table, Expression<Func<JoinCondition<T1, T2, T3, T4>, bool>> on);
-    IJoinRepository<T1, T2, T3, T4> InnerJoin<T4>(ILambdaRepository<T4> table, Expression<Func<JoinCondition<T1, T2, T3, T4>, bool>> on);
-    IJoinOrderRepository<T1, T2, T3> OrderBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
-
-    IJoinOrderRepository<T1, T2, T3> OrderByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
-
-    ILambdaRepository<TResult> Select<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
-
-    IJoinRepository<T1, T2, T3> Where(Expression<Func<JoinCondition<T1, T2, T3>, bool>> predicate);
-
-    IJoinRepository<T1, T2, T3> WhereIf(bool condition, Expression<Func<JoinCondition<T1, T2, T3>, bool>> predicate);
-
     int Count(Expression<Func<JoinCondition<T1, T2, T3>, bool>> predicate);
 
     Task<int> CountAsync(Expression<Func<JoinCondition<T1, T2, T3>, bool>> predicate);
@@ -35,30 +22,82 @@ public interface IJoinRepository<T1, T2, T3>
 
     TResult Sum<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
 
-
     Task<TResult> MaxAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
 
     Task<TResult> MinAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
     Task<TResult> AverageAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
 
     Task<TResult> SumAsync<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
-
-
-    IJoinGroupRepository<T1, T2, T3, TKey> GroupBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> selector);
 }
 
-public interface IJoinGroupRepository<T1, T2, T3, TKey>
+public interface ISelectProvider<T1, T2, T3> : IBaseLambdaRepository
 {
-    ILambdaRepository<TResult> Select<TResult>(Expression<Func<IGrouping<TKey, JoinCondition<T1, T2, T3>>, TResult>> selector);
+    ISelectStage<TResult> Select<TResult>(Expression<Func<JoinCondition<T1, T2, T3>, TResult>> selector);
 }
 
-
-public interface IJoinOrderRepository<T1, T2, T3> : IJoinRepository<T1, T2, T3>
+public interface IWhereProvider<T1, T2, T3> : IBaseLambdaRepository
 {
-    IJoinOrderRepository<T1, T2, T3> ThenBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
-
-    IJoinOrderRepository<T1, T2, T3> ThenByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
+    IWhereStage<T1, T2, T3> Where(Expression<Func<JoinCondition<T1, T2, T3>, bool>> predicate);
+    IWhereStage<T1, T2, T3> WhereIf(bool condition, Expression<Func<JoinCondition<T1, T2, T3>, bool>> predicate);
 }
 
+public interface IWhereStage<T1, T2, T3> : IWhereProvider<T1, T2, T3>, IOrderByProvider<T1, T2, T3>, ISelectProvider<T1, T2, T3>, IGroupByProvider<T1, T2, T3>, IExecuteProvider<T1, T2, T3>
+{
 
+}
 
+public interface IOrderByProvider<T1, T2, T3> : IBaseLambdaRepository
+{
+    IOrderByStage<T1, T2, T3> OrderBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
+    IOrderByStage<T1, T2, T3> OrderByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
+}
+
+public interface IOrderByStage<T1, T2, T3> : IThenByProvider<T1, T2, T3>, ISelectProvider<T1, T2, T3>, IExecuteProvider<T1, T2, T3>
+{
+
+}
+
+public interface IThenByProvider<T1, T2, T3> : IBaseLambdaRepository
+{
+    IThenByStage<T1, T2, T3> ThenBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
+
+    IThenByStage<T1, T2, T3> ThenByDescending<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
+}
+
+public interface IThenByStage<T1, T2, T3> : ISelectProvider<T1, T2, T3>, IThenByProvider<T1, T2, T3>, IExecuteProvider<T1, T2, T3>
+{
+
+}
+
+public interface IHavingProvider<T1, T2, T3, TKey>
+{
+    IHavingStage<T1, T2, T3, TKey> Having(Expression<Func<IGrouping<TKey, JoinCondition<T1, T2, T3>>, bool>> predicate);
+}
+
+public interface IHavingStage<T1, T2, T3, TKey> : IGroupBySelectProvider<T1, T2, T3, TKey>
+{
+
+}
+
+public interface IGroupByProvider<T1, T2, T3>
+{
+    IGroupByStage<T1, T2, T3, TKey> GroupBy<TKey>(Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector);
+}
+
+public interface IGroupByStage<T1, T2, T3, TKey> : IGroupBySelectProvider<T1, T2, T3, TKey>, IHavingProvider<T1, T2, T3, TKey>
+{
+
+}
+
+public interface IGroupBySelectProvider<T1, T2, T3, TKey> : IBaseLambdaRepository
+{
+    ISelectStage<TResult> Select<TResult>(Expression<Func<IGrouping<TKey, JoinCondition<T1, T2, T3>>, TResult>> selector);
+}
+
+public interface IJoinRepository<T1, T2, T3> : IBaseLambdaRepository, ISelectProvider<T1, T2, T3>, IExecuteProvider<T1, T2, T3>, IOrderByStage<T1, T2, T3>, IThenByStage<T1, T2, T3>, IWhereStage<T1, T2, T3>, IGroupByProvider<T1, T2, T3>
+{
+    IJoinRepository<T1, T2, T3, T4> LeftJoin<T4>(ILambdaRepository<T4> table, Expression<Func<JoinCondition<T1, T2, T3, T4>, bool>> on);
+
+    IJoinRepository<T1, T2, T3, T4> RightJoin<T4>(ILambdaRepository<T4> table, Expression<Func<JoinCondition<T1, T2, T3, T4>, bool>> on);
+
+    IJoinRepository<T1, T2, T3, T4> InnerJoin<T4>(ILambdaRepository<T4> table, Expression<Func<JoinCondition<T1, T2, T3, T4>, bool>> on);}

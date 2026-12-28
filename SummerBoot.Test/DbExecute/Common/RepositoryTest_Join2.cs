@@ -546,4 +546,104 @@ public partial class RepositoryTest
         Assert.Equal(pageResult.TotalPages,2);
         Assert.Equal(orderDetail1.Id, pageResult.Data.First());
     }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]
+    public async Task TestJoinHavingAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+        var orderDetailRepository = serviceProvider.GetService<IOrderDetailRepository>();
+
+        var name = GetRandomName();
+        var orderHeader = new OrderHeader()
+        {
+            CreateTime = DateTime.Now,
+            OrderNo = name,
+            State = 1
+        };
+        await orderHeaderRepository.InsertAsync(orderHeader);
+
+        var orderDetail1 = new OrderDetail()
+        {
+            OrderHeaderId = orderHeader.Id,
+            ProductName = "A",
+            Quantity = 1,
+            State = 1
+        };
+
+        var orderDetail2 = new OrderDetail()
+        {
+            OrderHeaderId = orderHeader.Id,
+            ProductName = "B",
+            Quantity = 2,
+            State = 1
+        };
+        await orderDetailRepository.InsertAsync(orderDetail1);
+        await orderDetailRepository.InsertAsync(orderDetail2);
+
+        var r1 = await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .GroupBy(x => new { x.T1.OrderNo, x.T2.State })
+            .Having(x => x.Sum(y => y.T2.Quantity) > 0)
+            .Select(x => new { a = x.Key.OrderNo, b = x.Count(), c = x.Count(y => y.T2.Id > 0) })
+            .FirstOrDefaultAsync();
+        Assert.Equal(name, r1.a);
+        Assert.Equal(2, r1.b);
+        Assert.Equal(2, r1.c);
+    }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]
+    public async Task TestJoinGroupByAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+        var orderDetailRepository = serviceProvider.GetService<IOrderDetailRepository>();
+
+        var name = GetRandomName();
+        var orderHeader = new OrderHeader()
+        {
+            CreateTime = DateTime.Now,
+            OrderNo = name,
+            State = 1
+        };
+        await orderHeaderRepository.InsertAsync(orderHeader);
+
+        var orderDetail1 = new OrderDetail()
+        {
+            OrderHeaderId = orderHeader.Id,
+            ProductName = "A",
+            Quantity = 1,
+            State = 1
+        };
+
+        var orderDetail2 = new OrderDetail()
+        {
+            OrderHeaderId = orderHeader.Id,
+            ProductName = "B",
+            Quantity = 2,
+            State = 1
+        };
+        await orderDetailRepository.InsertAsync(orderDetail1);
+        await orderDetailRepository.InsertAsync(orderDetail2);
+
+        var r1 = await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .GroupBy(x => x.T1.OrderNo)
+            .Select(x => new { a = x.Key, b = x.Count() })
+            .FirstOrDefaultAsync();
+        Assert.Equal(name, r1.a);
+        Assert.Equal(2, r1.b);
+    }
 }

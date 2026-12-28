@@ -271,7 +271,7 @@ public interface IThenByStage<T> : ISelectProvider<T>, IThenByProvider<T>, ISkip
 
 public interface IHavingProvider<T, TKey>
 {
-    IHavingStage<T, TKey> Having(Expression<Func<IMyGrouping<TKey, T>, bool>> predicate);
+    IHavingStage<T, TKey> Having(Expression<Func<IGroupContext<TKey, T>, bool>> predicate);
 }
 
 public interface IHavingStage<T, TKey> : IGroupBySelectProvider<T, TKey>
@@ -279,17 +279,27 @@ public interface IHavingStage<T, TKey> : IGroupBySelectProvider<T, TKey>
 
 }
 
-public interface IMyGrouping<out TKey,Table>
+public interface IGroupContext<out TKey, Table>
 {
     TKey Key { get; }
 
-    IAggregateFunc<Table> T { get; }
+    long Count();
+
+    long Count<TResult>(Expression<Func<Table, TResult>> predicate);
+
+    TResult Min<TResult>(
+        Expression<Func<Table, TResult>> selector);
+
+    TResult Max<TResult>(
+        Expression<Func<Table, TResult>> selector);
+
+    TResult Average<TResult>(
+        Expression<Func<Table, TResult>> selector);
+
+    TResult Sum<TResult>(Expression<Func<Table, TResult>> selector);
 }
 
-public interface IAggregateFunc<T>
-{
-    TResult Sum<TResult>(Expression<Func<T,TResult>> predicate);
-}
+
 
 public interface IGroupByProvider<T>
 {
@@ -304,7 +314,7 @@ public interface IGroupByStage<T, TKey> : IGroupBySelectProvider<T, TKey>, IHavi
 
 public interface IGroupBySelectProvider<T, TKey> : IBaseLambdaRepository
 {
-    ISelectStage<TResult> Select<TResult>(Expression<Func<IGrouping<TKey, T>, TResult>> selector);
+    ISelectStage<TResult> Select<TResult>(Expression<Func<IGroupContext<TKey, T>, TResult>> selector);
 }
 
 public class LambdaRepository<T> : ILambdaRepository<T>
@@ -768,7 +778,7 @@ public class GroupRepository<T, TKey> : IGroupByStage<T, TKey>, IBaseLambdaRepos
 
     public Type ElementType => typeof(T);
 
-    public ISelectStage<TResult> Select<TResult>(Expression<Func<IGrouping<TKey, T>, TResult>> selector)
+    public ISelectStage<TResult> Select<TResult>(Expression<Func<IGroupContext<TKey, T>, TResult>> selector)
     {
         var methodInfo = RepositoryMethodsCache.GroupBySelect.MakeGenericMethod(typeof(T), typeof(TKey), typeof(TResult));
         var callExpr = Expression.Call(
@@ -783,7 +793,7 @@ public class GroupRepository<T, TKey> : IGroupByStage<T, TKey>, IBaseLambdaRepos
 
     public Expression Expression { get; protected set; }
 
-    public IHavingStage<T, TKey> Having(Expression<Func<IGrouping<TKey, T>, bool>> predicate)
+    public IHavingStage<T, TKey> Having(Expression<Func<IGroupContext<TKey, T>, bool>> predicate)
     {
         var methodInfo = RepositoryMethodsCache.Having.MakeGenericMethod(typeof(T), typeof(TKey));
         var callExpr = Expression.Call(

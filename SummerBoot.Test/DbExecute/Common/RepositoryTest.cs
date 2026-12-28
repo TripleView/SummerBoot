@@ -3439,12 +3439,14 @@ namespace SummerBoot.Test.DbExecute.Common
             };
             await orderHeaderRepository.InsertAsync(orderHeader);
 
-            var r1 = await orderHeaderRepository.GroupBy(x => new { x.OrderNo, x.State })
-                .Having(x => x.T.Sum(y => y.State) > 0)
-                .Select(x => x.Key)
+            var r1 = await orderHeaderRepository.Where(x => x.OrderNo == orderNo)
+                .GroupBy(x => new { x.OrderNo, x.State })
+                .Having(x => x.Sum(y => y.Id) > 0 && x.Key.OrderNo == orderNo)
+                .Select(x => new { a = x.Key.OrderNo, b = x.Count(y => y.CreateTime) })
                 .FirstOrDefaultAsync();
 
-            Assert.Equal(1, r1);
+            Assert.Equal(orderNo, r1.a);
+            Assert.Equal(1L, r1.b);
         }
     }
 }
