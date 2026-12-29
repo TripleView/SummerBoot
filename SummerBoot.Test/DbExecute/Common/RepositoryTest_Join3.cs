@@ -897,4 +897,71 @@ public partial class RepositoryTest
         Assert.Equal(joinTable3_1.Id, pageResult.Data.First());
         Assert.Equal(joinTable3_2.Id, pageResult.Data[1]);
     }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]
+    public async Task TestJoinDistinct3Async(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var joinTable1Repository = serviceProvider.GetService<IJoinTable1Repository>();
+        var joinTable2Repository = serviceProvider.GetService<IJoinTable2Repository>();
+        var joinTable3Repository = serviceProvider.GetService<IJoinTable3Repository>();
+
+        var name = GetRandomName();
+        var joinTable1 = new JoinTable1()
+        {
+            CreateTime = DateTime.Now,
+            Name = name,
+            OrderIndex = 1
+        };
+        await joinTable1Repository.InsertAsync(joinTable1);
+        var joinTable2 = new JoinTable2()
+        {
+            CreateTime = DateTime.Now,
+            Name = "ABC",
+            OrderIndex = 1,
+            Table1Id = joinTable1.Id
+        };
+        await joinTable2Repository.InsertAsync(joinTable2);
+        var joinTable31 = new JoinTable3()
+        {
+            CreateTime = DateTime.Now,
+            Name = "A",
+            OrderIndex = 1,
+            Table2Id = joinTable2.Id
+        };
+        var joinTable32 = new JoinTable3()
+        {
+            CreateTime = DateTime.Now,
+            Name = "B",
+            OrderIndex = 2,
+            Table2Id = joinTable2.Id
+        };
+        await joinTable3Repository.InsertAsync(joinTable31);
+        await joinTable3Repository.InsertAsync(joinTable32);
+
+        //3表join产生2行、T1.Id重复 → 投影去重
+        var ids = await joinTable1Repository
+            .LeftJoin(joinTable2Repository, x => x.T1.Id == x.T2.Table1Id)
+            .LeftJoin(joinTable3Repository, x => x.T2.Id == x.T3.Table2Id)
+            .Where(x => x.T1.Name == name)
+            .Select(x => x.T1.Id)
+            .Distinct()
+            .ToListAsync();
+        Assert.Single(ids);
+        Assert.Equal(joinTable1.Id, ids[0]);
+
+        //去重计数：1个去重后的id，而不是2个join行
+        Assert.Equal(1, await joinTable1Repository
+            .LeftJoin(joinTable2Repository, x => x.T1.Id == x.T2.Table1Id)
+            .LeftJoin(joinTable3Repository, x => x.T2.Id == x.T3.Table2Id)
+            .Where(x => x.T1.Name == name)
+            .Select(x => x.T1.Id)
+            .Distinct()
+            .CountAsync());
+    }
 }

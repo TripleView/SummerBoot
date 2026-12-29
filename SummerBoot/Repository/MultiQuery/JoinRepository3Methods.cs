@@ -32,6 +32,11 @@ public static class JoinRepository3Methods
         throw new NotSupportedException("Only for expression translation.");
     }
 
+    public static IExecuteProvider<T1, T2, T3> Distinct<T1, T2, T3>(IDistinctProvider<T1, T2, T3> source)
+    {
+        throw new NotSupportedException("Only for expression translation.");
+    }
+
     public static IOrderByStage<T1, T2, T3> OrderBy<T1, T2, T3, TKey>(IOrderByProvider<T1, T2, T3> source, Expression<Func<JoinCondition<T1, T2, T3>, TKey>> keySelector)
     {
         throw new NotSupportedException("Only for expression translation.");
@@ -119,6 +124,11 @@ internal static class JoinRepository3MethodsCache
         typeof(JoinRepository3Methods)
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Single(m => m.Name == nameof(JoinRepository3Methods.InnerJoin) && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 3);
+
+    public static readonly MethodInfo Distinct =
+        typeof(JoinRepository3Methods)
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name == nameof(JoinRepository3Methods.Distinct) && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 3);
 
     public static readonly MethodInfo OrderBy =
         typeof(JoinRepository3Methods)

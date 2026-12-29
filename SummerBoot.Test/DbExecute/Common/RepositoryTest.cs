@@ -28,6 +28,16 @@ using DbType = SqlParser.Net.DbType;
 
 namespace SummerBoot.Test.DbExecute.Common
 {
+    /// <summary>
+    /// 禁用并行的测试集合：RepositoryTest（含并发/泄漏检测）在其它测试类跑完后单独执行，
+    /// 避免并行测试类的连接池爬坡/内存抖动污染泄漏测量窗口
+    /// </summary>
+    [CollectionDefinition("RepositoryTestCollection", DisableParallelization = true)]
+    public class RepositoryTestCollection
+    {
+    }
+
+    [Collection("RepositoryTestCollection")]
     public partial class RepositoryTest : IClassFixture<DatabaseInitFixture>
     {
         private readonly DatabaseInitFixture databaseInitFixture;
@@ -3627,6 +3637,618 @@ namespace SummerBoot.Test.DbExecute.Common
             var name = GetRandomName();
             await Assert.ThrowsAnyAsync<Exception>(async () => await customerRepository.Where(it => it.Name == name).FirstAsync());
             Assert.Null(await customerRepository.Where(it => it.Name == name).FirstOrDefaultAsync());
+        }
+
+        /// <summary>
+        /// lambda链式查询：多条件Where + WhereIf开关 + OrderBy + ThenByDescending + Select标量投影
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainWhereOrderAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 2 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 9, CustomerId = 3 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 4 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 7, CustomerId = 5 },
+            });
+
+            //WhereIf(true)拼进条件，WhereIf(false)被忽略；按State升序、State相同按CustomerId降序
+            var states = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .WhereIf(true, x => x.State >= 3)
+                .WhereIf(false, x => x.State > 100)
+                .OrderBy(x => x.State)
+                .ThenByDescending(x => x.CustomerId)
+                .Select(x => x.State)
+                .ToListAsync();
+
+            Assert.Equal(new List<int>() { 3, 5, 7, 9 }, states);
+        }
+
+        /// <summary>
+        /// lambda链式查询：OrderBy + Skip/Take 手工分页走查，验证不重不漏。
+        /// 注意链式文法：Skip/Take 之后直接进执行器（ToListAsync 等），投影 Select 在实体列表上完成
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainSkipTakeAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            for (var i = 1; i <= 5; i++)
+            {
+                await orderHeaderRepository.InsertAsync(new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = i, CustomerId = i });
+            }
+
+            var page1 = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State).Take(2).ToListAsync();
+            var page2 = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State).Skip(2).Take(2).ToListAsync();
+            var page3 = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State).Skip(4).Take(2).ToListAsync();
+
+            Assert.Equal(new List<int>() { 1, 2 }, page1.Select(x => x.State).ToList());
+            Assert.Equal(new List<int>() { 3, 4 }, page2.Select(x => x.State).ToList());
+            Assert.Equal(new List<int>() { 5 }, page3.Select(x => x.State).ToList());
+
+            //分页拼接后应与整表有序结果完全一致（不重不漏）
+            var all = page1.Concat(page2).Concat(page3).Select(x => x.State).ToList();
+            Assert.Equal(new List<int>() { 1, 2, 3, 4, 5 }, all);
+        }
+
+        /// <summary>
+        /// lambda链式查询：链式条件过滤后做聚合（Count/Sum/Min/Max/Average）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainAggregateAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 4, CustomerId = 2 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 6, CustomerId = 3 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 8, CustomerId = 4 },
+            });
+
+            var query = orderHeaderRepository.Where(x => x.OrderNo == name).Where(x => x.State > 2);
+
+            Assert.Equal(3, await query.CountAsync());
+            Assert.Equal(2, await query.CountAsync(x => x.State > 4));
+            Assert.Equal(18, await query.SumAsync(x => x.State));
+            Assert.Equal(4, await query.MinAsync(x => x.State));
+            Assert.Equal(8, await query.MaxAsync(x => x.State));
+            Assert.Equal(6, await query.AverageAsync(x => x.State));
+        }
+
+        /// <summary>
+        /// lambda链式查询：First/FirstOrDefault 与排序、过滤组合的取数语义
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainFirstAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 2 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 3 },
+            });
+
+            //排序后取第一个
+            var first = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State).FirstAsync();
+            Assert.Equal(1, first.State);
+
+            //带谓词的 FirstOrDefault 命中
+            var hit = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderByDescending(x => x.State)
+                .FirstOrDefaultAsync(x => x.State == 3);
+            Assert.NotNull(hit);
+            Assert.Equal(3, hit.State);
+
+            //无匹配：First 抛异常、FirstOrDefault 返回 null
+            var emptyName = GetRandomName();
+            await Assert.ThrowsAnyAsync<Exception>(async () =>
+                await orderHeaderRepository.Where(x => x.OrderNo == emptyName).OrderBy(x => x.State).FirstAsync());
+            Assert.Null(await orderHeaderRepository.Where(x => x.OrderNo == emptyName).OrderBy(x => x.State).FirstOrDefaultAsync());
+        }
+
+        /// <summary>
+        /// lambda链式查询：Select 投影（含 ToPage 分页与查询对象复用）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainPageAndReuseAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 7 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 7 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 4, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 9 },
+            });
+
+            //查询对象可复用：同一链式条件先取整表、再取第2页
+            var query = orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .WhereIf(true, x => x.State > 0)
+                .OrderBy(x => x.State);
+
+            var allStates = await query.Select(x => x.State).ToListAsync();
+            Assert.Equal(new List<int>() { 1, 2, 3, 4, 5 }, allStates);
+
+            var page2 = await query.ToPageAsync(new Pageable(2, 2));
+            Assert.Equal(5, page2.TotalCount);
+            Assert.Equal(3, page2.TotalPages);
+            Assert.Equal(2, page2.PageNumber);
+            Assert.Equal(new List<int>() { 3, 4 }, page2.Data.Select(x => x.State).ToList());
+        }
+
+        /// <summary>
+        /// lambda链式查询：超长链（多Where + WhereIf + OrderBy/ThenBy/ThenByDescending + Skip/Take + 匿名投影）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainDeepAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            //State=1..6，CustomerId=State%3
+            for (var i = 1; i <= 6; i++)
+            {
+                await orderHeaderRepository.InsertAsync(new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = i, CustomerId = i % 3 });
+            }
+
+            //过滤State>1后剩 2,3,4,5,6；按(State%3)升序、State升序排：3,6 | 4 | 2,5；Skip(1).Take(2) → 6,4
+            //注意链式文法：Skip/Take 收尾进执行器，匿名投影在实体列表上完成
+            var result = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .Where(x => x.State > 1)
+                .WhereIf(true, x => x.CustomerId != 99)
+                .OrderBy(x => x.CustomerId)
+                .ThenBy(x => x.State)
+                .ThenByDescending(x => x.Id)
+                .Skip(1)
+                .Take(2)
+                .ToListAsync();
+
+            var projections = result.Select(x => new { x.Id, x.State }).ToList();
+            Assert.Equal(2, projections.Count);
+            Assert.Equal(6, projections[0].State);
+            Assert.Equal(4, projections[1].State);
+        }
+
+        /// <summary>
+        /// lambda链式查询：Select投影去重（SELECT DISTINCT）与去重计数（count作用在去重后的行上）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainDistinctAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 7 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 7 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 4, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 9 },
+            });
+
+            //数值投影去重
+            var customerIds = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .Select(x => x.CustomerId).Distinct().ToListAsync();
+            Assert.Equal(2, customerIds.Count);
+            Assert.Contains(7, customerIds);
+            Assert.Contains(9, customerIds);
+
+            //去重计数：应为去重后的行数2，而不是物理行数5
+            Assert.Equal(2, await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .Select(x => x.CustomerId).Distinct().CountAsync());
+
+            //字符串投影去重
+            var orderNos = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .Select(x => x.OrderNo).Distinct().ToListAsync();
+            Assert.Single(orderNos);
+            Assert.Equal(name, orderNos[0]);
+        }
+
+        /// <summary>
+        /// lambda链式查询：Distinct之后分页——Skip/Take按去重结果翻页，TotalCount为去重后行数
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainDistinctPageAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            //CustomerId去重后为 3,7,9
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 7 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 7 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 4, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 9 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 6, CustomerId = 3 },
+            });
+
+            //分页元数据基于去重后的行数
+            var page = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.CustomerId)
+                .Select(x => x.CustomerId)
+                .Distinct()
+                .ToPageAsync(new Pageable(1, 2));
+            Assert.Equal(3, page.TotalCount);
+            Assert.Equal(2, page.TotalPages);
+            Assert.Equal(new List<int>() { 3, 7 }, page.Data);
+
+            //Distinct之后Skip/Take
+            var tail = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.CustomerId)
+                .Select(x => x.CustomerId)
+                .Distinct()
+                .Skip(2)
+                .Take(2)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 9 }, tail);
+        }
+
+        /// <summary>
+        /// lambda链式查询：Distinct之后执行聚合（整行去重语义，聚合值作用在去重后的行上）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainDistinctAggregateAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 5, CustomerId = 2 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 3 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 9, CustomerId = 4 },
+            });
+
+            //整行去重：各行列值不同（含Id），去重后仍为4行；聚合值作用于去重结果
+            var query = orderHeaderRepository.Where(x => x.OrderNo == name).Distinct();
+            Assert.Equal(4, await query.CountAsync());
+            Assert.Equal(9, await query.MaxAsync(x => x.State));
+            Assert.Equal(22, await query.SumAsync(x => x.State));
+
+            //与投影去重组合：State去重后为 5,3,9，max仍是9但count是3
+            var projected = orderHeaderRepository.Where(x => x.OrderNo == name)
+                .Select(x => x.State).Distinct();
+            Assert.Equal(3, await projected.CountAsync());
+        }
+
+        /// <summary>
+        /// lambda链式查询：动态条件拼接——查询对象随可选筛选器逐段累加（业务筛选器/高级搜索的典型模式）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainDynamicFilterAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            for (var i = 1; i <= 5; i++)
+            {
+                await orderHeaderRepository.InsertAsync(new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = i, CustomerId = i });
+            }
+
+            int? minState = 3;
+            int? maxState = null;
+            bool onlyVip = false;
+
+            //查询对象逐段累加可选条件
+            IWhereStage<OrderHeader> query = orderHeaderRepository.Where(x => x.OrderNo == name);
+            query = query.WhereIf(minState.HasValue, x => x.State >= minState.Value);
+            query = query.WhereIf(maxState.HasValue, x => x.State <= maxState.Value);
+            query = query.WhereIf(onlyVip, x => x.CustomerId > 1000);
+
+            var states = await query.OrderBy(x => x.State).Select(x => x.State).ToListAsync();
+            Assert.Equal(new List<int>() { 3, 4, 5 }, states);
+
+            //同一个查询对象继续收紧条件
+            query = query.WhereIf(true, x => x.State <= 4);
+            states = await query.OrderBy(x => x.State).Select(x => x.State).ToListAsync();
+            Assert.Equal(new List<int>() { 3, 4 }, states);
+
+            //打开全部可选条件
+            maxState = 4;
+            onlyVip = true;
+            var strict = orderHeaderRepository.Where(x => x.OrderNo == name)
+                .WhereIf(minState.HasValue, x => x.State >= minState.Value)
+                .WhereIf(maxState.HasValue, x => x.State <= maxState.Value)
+                .WhereIf(onlyVip, x => x.CustomerId > 2);
+            Assert.Equal(new List<int>() { 3, 4 }, await strict.OrderBy(x => x.State).Select(x => x.State).ToListAsync());
+        }
+
+        /// <summary>
+        /// lambda链式查询：取最新模式——OrderByDescending + ThenBy(升降混合) + First/Take
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainLatestAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+            var baseTime = DateTime.Now;
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = baseTime, OrderNo = name, State = 10, CustomerId = 1 },
+                new OrderHeader() { CreateTime = baseTime.AddMinutes(-1), OrderNo = name, State = 20, CustomerId = 1 },
+                new OrderHeader() { CreateTime = baseTime.AddMinutes(-2), OrderNo = name, State = 30, CustomerId = 2 },
+            });
+
+            //取最新一条（时间倒序，同刻按Id倒序兜底）
+            var latest = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderByDescending(x => x.CreateTime)
+                .ThenByDescending(x => x.Id)
+                .FirstAsync();
+            Assert.Equal(10, latest.State);
+
+            //倒序+升序混合排序
+            var mixed = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderByDescending(x => x.State)
+                .ThenBy(x => x.CustomerId)
+                .FirstOrDefaultAsync();
+            Assert.Equal(30, mixed.State);
+
+            //取最新两条
+            var top2 = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderByDescending(x => x.CreateTime)
+                .Take(2)
+                .ToListAsync();
+            Assert.Equal(2, top2.Count);
+            Assert.Equal(10, top2[0].State);
+            Assert.Equal(20, top2[1].State);
+        }
+
+        /// <summary>
+        /// lambda链式查询：字符串方法（StartsWith/Contains）与DateTime区间谓词组合进链
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainPredicateAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name + "-alpha", State = 1, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name + "-beta", State = 2, CustomerId = 2 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name + "-alphabet", State = 3, CustomerId = 3 },
+            });
+
+            var start = DateTime.Now.AddMinutes(-10);
+            var end = DateTime.Now.AddMinutes(10);
+            //StartsWith限定数据域，Contains过滤，DateTime区间兜住时间窗
+            var states = await orderHeaderRepository
+                .Where(x => x.OrderNo.StartsWith(name))
+                .Where(x => x.OrderNo.Contains("bet"))
+                .WhereIf(true, x => x.CreateTime >= start && x.CreateTime <= end)
+                .OrderBy(x => x.State)
+                .Select(x => x.State)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 2, 3 }, states);
+
+            //字符串方法与数值条件在同一条Where里组合（OR）
+            var combined = await orderHeaderRepository
+                .Where(x => x.OrderNo.StartsWith(name) && (x.State == 1 || x.OrderNo.EndsWith("beta")))
+                .OrderBy(x => x.State)
+                .Select(x => x.State)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 1, 2 }, combined);
+        }
+
+        /// <summary>
+        /// lambda链式查询：投影算术、投影计数、聚合表达式
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainProjectionExecuteAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 2 },
+            });
+
+            //投影里的算术表达式
+            var scaled = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State)
+                .Select(x => x.State * 10)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 10, 20, 30 }, scaled);
+
+            //投影后计数
+            Assert.Equal(3, await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .Select(x => x.State).CountAsync());
+
+            //聚合选择器里的算术表达式
+            Assert.Equal(12, await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .SumAsync(x => x.State * 2));
+            Assert.Equal(30, await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .MaxAsync(x => x.State * 10));
+        }
+
+        /// <summary>
+        /// lambda链式查询：边界情况——超出范围的Skip、Take(1)、可选条件全关
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainEdgeAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            for (var i = 1; i <= 3; i++)
+            {
+                await orderHeaderRepository.InsertAsync(new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = i, CustomerId = i });
+            }
+
+            //Skip超出范围返回空
+            Assert.Empty(await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State).Skip(100).Take(5).ToListAsync());
+
+            //Take(1)只取一条（Skip/Take收尾直通执行器，投影在实体上取）
+            var one = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State).Take(1).ToListAsync();
+            Assert.Single(one);
+            Assert.Equal(1, one[0].State);
+
+            //可选条件全部关闭时不过滤
+            var all = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .WhereIf(false, x => x.State > 100)
+                .WhereIf(false, x => x.State < 0)
+                .Select(x => x.State).ToListAsync();
+            Assert.Equal(3, all.Count);
+        }
+
+        /// <summary>
+        /// lambda链式查询：单表GroupBy + Having多条件 + 组内Min/Max/Average组合投影
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaChainHavingMultiAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 2 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 3 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 1 },
+            });
+
+            //State=1的组：count=3、sum(CustomerId)=6，两个条件都满足；State=2的组count=1被过滤
+            var r1 = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .GroupBy(x => x.State)
+                .Having(x => x.Count() > 1 && x.Sum(y => y.CustomerId) > 5)
+                .Select(x => new
+                {
+                    a = x.Key,
+                    b = x.Count(),
+                    c = x.Min(y => y.State),
+                    d = x.Max(y => y.State),
+                    e = x.Average(y => y.CustomerId)
+                })
+                .ToListAsync();
+            Assert.Single(r1);
+            Assert.Equal(1, r1[0].a);
+            Assert.Equal(3, r1[0].b);
+            Assert.Equal(1, r1[0].c);
+            Assert.Equal(1, r1[0].d);
+            Assert.Equal(2, r1[0].e);
         }
     }
 }

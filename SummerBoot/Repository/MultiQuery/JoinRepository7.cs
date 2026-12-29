@@ -167,6 +167,17 @@ public class JoinRepository<T1, T2, T3, T4, T5, T6, T7> : IJoinRepository<T1, T2
         return result;
     }
 
+    public IExecuteProvider<T1, T2, T3, T4, T5, T6, T7> Distinct()
+    {
+        var methodInfo = JoinRepository7MethodsCache.Distinct.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6), typeof(T7));
+        var callExpr = Expression.Call(
+            null,
+            methodInfo,
+            Expression
+        );
+        return new JoinRepository<T1, T2, T3, T4, T5, T6, T7>(callExpr, Provider);
+    }
+
     public IWhereStage<T1, T2, T3, T4, T5, T6, T7> Where(Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6, T7>, bool>> predicate)
     {
         var methodInfo = JoinRepository7MethodsCache.Where.MakeGenericMethod(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6), typeof(T7));

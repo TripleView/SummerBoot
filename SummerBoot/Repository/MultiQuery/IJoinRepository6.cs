@@ -41,7 +41,12 @@ public interface IWhereProvider<T1, T2, T3, T4, T5, T6> : IBaseLambdaRepository
     IWhereStage<T1, T2, T3, T4, T5, T6> WhereIf(bool condition, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6>, bool>> predicate);
 }
 
-public interface IWhereStage<T1, T2, T3, T4, T5, T6> : IWhereProvider<T1, T2, T3, T4, T5, T6>, IOrderByProvider<T1, T2, T3, T4, T5, T6>, ISelectProvider<T1, T2, T3, T4, T5, T6>, IGroupByProvider<T1, T2, T3, T4, T5, T6>, IExecuteProvider<T1, T2, T3, T4, T5, T6>
+public interface IDistinctProvider<T1, T2, T3, T4, T5, T6> : IBaseLambdaRepository
+{
+    IExecuteProvider<T1, T2, T3, T4, T5, T6> Distinct();
+}
+
+public interface IWhereStage<T1, T2, T3, T4, T5, T6> : IWhereProvider<T1, T2, T3, T4, T5, T6>, IOrderByProvider<T1, T2, T3, T4, T5, T6>, ISelectProvider<T1, T2, T3, T4, T5, T6>, IGroupByProvider<T1, T2, T3, T4, T5, T6>, IExecuteProvider<T1, T2, T3, T4, T5, T6>, IDistinctProvider<T1, T2, T3, T4, T5, T6>
 {
 
 }

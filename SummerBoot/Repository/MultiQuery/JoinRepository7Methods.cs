@@ -32,6 +32,11 @@ public static class JoinRepository7Methods
         throw new NotSupportedException("Only for expression translation.");
     }
 
+    public static IExecuteProvider<T1, T2, T3, T4, T5, T6, T7> Distinct<T1, T2, T3, T4, T5, T6, T7>(IDistinctProvider<T1, T2, T3, T4, T5, T6, T7> source)
+    {
+        throw new NotSupportedException("Only for expression translation.");
+    }
+
     public static IOrderByStage<T1, T2, T3, T4, T5, T6, T7> OrderBy<T1, T2, T3, T4, T5, T6, T7, TKey>(IOrderByProvider<T1, T2, T3, T4, T5, T6, T7> source, Expression<Func<JoinCondition<T1, T2, T3, T4, T5, T6, T7>, TKey>> keySelector)
     {
         throw new NotSupportedException("Only for expression translation.");
@@ -119,6 +124,11 @@ internal static class JoinRepository7MethodsCache
         typeof(JoinRepository7Methods)
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Single(m => m.Name == nameof(JoinRepository7Methods.InnerJoin) && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 7);
+
+    public static readonly MethodInfo Distinct =
+        typeof(JoinRepository7Methods)
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name == nameof(JoinRepository7Methods.Distinct) && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 7);
 
     public static readonly MethodInfo OrderBy =
         typeof(JoinRepository7Methods)

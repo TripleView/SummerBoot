@@ -22,7 +22,7 @@ internal static class RepositoryMethods
     {
         throw new NotSupportedException("Only for expression translation.");
     }
-    public static IExecuteProvider<T> Distinct<T>(IDistinctProvider<T> source)
+    public static IDistinctStage<T> Distinct<T>(IDistinctProvider<T> source)
     {
         throw new NotSupportedException("Only for expression translation.");
     }
@@ -41,12 +41,12 @@ internal static class RepositoryMethods
         throw new NotSupportedException("Only for expression translation.");
     }
 
-    public static IThenByStage<T> ThenBy<T, TKey>(IOrderByStage<T> source, Expression<Func<T, TKey>> keySelector)
+    public static IThenByStage<T> ThenBy<T, TKey>(IThenByProvider<T> source, Expression<Func<T, TKey>> keySelector)
     {
         throw new NotSupportedException("Only for expression translation.");
     }
 
-    public static IThenByStage<T> ThenByDescending<T, TKey>(IOrderByStage<T> source, Expression<Func<T, TKey>> keySelector)
+    public static IThenByStage<T> ThenByDescending<T, TKey>(IThenByProvider<T> source, Expression<Func<T, TKey>> keySelector)
     {
         throw new NotSupportedException("Only for expression translation.");
     }

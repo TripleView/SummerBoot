@@ -5,6 +5,7 @@ using SummerBoot.Test.DbExecute.Common.Repository;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using DbType = SqlParser.Net.DbType;
@@ -24,7 +25,8 @@ public partial class RepositoryTest
 
     /// <summary>
     /// 高并发混合读写：insert/query/update/delete。
-    /// 分3波执行，波与波之间连接数不得持续增长（连接池泄漏信号），内存不得持续增长（内存泄漏信号）。
+    /// 极限压测：3波 × 300并发（900任务、4500次DB操作），并发数超过连接池上限(200)，
+    /// 压连接池排队/回收行为。波与波之间连接数不得持续增长（连接池泄漏信号），内存不得持续增长（内存泄漏信号）。
     /// </summary>
     [Theory]
     [InlineData(DbType.MySql)]
@@ -32,29 +34,31 @@ public partial class RepositoryTest
     public async Task TestConcurrentMixedOperationsNoLeakAsync(DbType dbType)
     {
         ChangeDb(dbType);
-        const int waves = 3;
-        const int taskCount = 30;
+        //极限并发下先抬高线程池下限，避免任务排队等线程时长期占用连接造成假性池饥饿
+        ThreadPool.SetMinThreads(300, 300);
+        const int taskCount = 300;
 
-        //预热波：让连接池、表达式缓存、EF模型等建立起来
+        //预热波：让连接池、表达式缓存、EF模型等爬升起来
         await RunMixedOperationWaveAsync(taskCount);
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
         var memoryBefore = GC.GetTotalMemory(true);
-        var connectionsBefore = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
 
         var errors = new List<Exception>();
-        for (var wave = 0; wave < waves; wave++)
-        {
-            errors.AddRange(await RunMixedOperationWaveAsync(taskCount));
-        }
+        //稳态两波：泄漏看"波与波之间"的增量（真实泄漏每波持续增长，
+        //而连接池供给的尾巴只在首波体现），不受并行测试类残留连接池的水位干扰
+        errors.AddRange(await RunMixedOperationWaveAsync(taskCount));
+        var connectionsAfterWave1 = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+
+        errors.AddRange(await RunMixedOperationWaveAsync(taskCount));
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
         var memoryAfter = GC.GetTotalMemory(true);
-        var connectionsAfter = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+        var connectionsAfterWave2 = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
 
         Assert.Empty(errors);
         //内存增长不应超过60MB，超过则疑似每次操作泄漏
@@ -62,13 +66,12 @@ public partial class RepositoryTest
             $"memory leak suspected: {memoryBefore} -> {memoryAfter}");
         if (dbType == DbType.MySql)
         {
-            //3波共90个任务的并发压力下，连接数应稳定在连接池上限附近，不允许持续增长。
-            //注意：全量跑时其它测试类并行使用MySQL，测量窗口存在±10左右的正常波动，
-            //阈值20能容忍并行噪声，同时能抓出系统性泄漏（泄漏会按任务数线性增长，90任务泄漏会远超20）
-            Assert.True(connectionsAfter - connectionsBefore <= 20,
-                $"connection leak suspected: {connectionsBefore} -> {connectionsAfter}");
-            Assert.True(connectionsAfter < 150,
-                $"connection count too high: {connectionsAfter}");
+            //稳态波之间的连接增量应接近0；阈值25容忍并行波动，
+            //真实泄漏会按任务数线性增长（300任务/波，泄漏会远超25）
+            Assert.True(connectionsAfterWave2 - connectionsAfterWave1 <= 25,
+                $"connection leak suspected: {connectionsAfterWave1} -> {connectionsAfterWave2}");
+            Assert.True(connectionsAfterWave2 < 480,
+                $"connection count too high: {connectionsAfterWave2}");
         }
     }
 
@@ -110,7 +113,7 @@ public partial class RepositoryTest
 
     /// <summary>
     /// 高并发事务：一半任务走批量+事务成功路径，一半任务中途失败触发回滚。
-    /// 全部完成后连接池必须恢复正常（后续操作可用、连接数不持续增长）。
+    /// 极限压测：300并发任务同时抢连接池，全部完成后连接池必须恢复正常（后续操作可用、连接数不持续增长）。
     /// </summary>
     [Theory]
     [InlineData(DbType.MySql)]
@@ -118,18 +121,21 @@ public partial class RepositoryTest
     public async Task TestConcurrentTransactionRollbackNoLeakAsync(DbType dbType)
     {
         ChangeDb(dbType);
-        const int taskCount = 40;
+        ThreadPool.SetMinThreads(300, 300);
+        const int taskCount = 300;
         var successName = GetRandomName();
         var failName = GetRandomName();
 
         //预热（使用独立名字，避免污染主断言的数据计数）
-        await RunTransactionWaveAsync(8, GetRandomName(), GetRandomName());
-
-        var connectionsBefore = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+        await RunTransactionWaveAsync(taskCount, GetRandomName(), GetRandomName());
 
         var errors = await RunTransactionWaveAsync(taskCount, successName, failName);
+        var connectionsAfterWave1 = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
 
-        var connectionsAfter = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+        //稳态第二波：泄漏看波与波之间的连接增量
+        errors.AddRange(await RunTransactionWaveAsync(taskCount, GetRandomName(), GetRandomName()));
+        var connectionsAfterWave2 = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+
         Assert.Empty(errors);
 
         //失败回滚的任务不应落库
@@ -143,8 +149,8 @@ public partial class RepositoryTest
 
         if (dbType == DbType.MySql)
         {
-            Assert.True(connectionsAfter - connectionsBefore <= 20,
-                $"connection leak suspected: {connectionsBefore} -> {connectionsAfter}");
+            Assert.True(connectionsAfterWave2 - connectionsAfterWave1 <= 25,
+                $"connection leak suspected: {connectionsAfterWave1} -> {connectionsAfterWave2}");
         }
     }
 
@@ -196,7 +202,8 @@ public partial class RepositoryTest
     }
 
     /// <summary>
-    /// 高并发多表join+group by+having，验证并发下查询翻译与执行的正确性和连接回收
+    /// 高并发多表join+group by+having，极限压测：200并发任务同时做连接池+表达式翻译+聚合查询，
+    /// 验证并发下查询翻译与执行的正确性和连接回收
     /// </summary>
     [Theory]
     [InlineData(DbType.MySql)]
@@ -204,10 +211,29 @@ public partial class RepositoryTest
     public async Task TestConcurrentJoinGroupByNoLeakAsync(DbType dbType)
     {
         ChangeDb(dbType);
-        const int taskCount = 20;
+        ThreadPool.SetMinThreads(200, 200);
+        const int taskCount = 200;
 
-        var connectionsBefore = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+        //预热波
+        await RunJoinGroupByWaveAsync(taskCount);
 
+        var errors = await RunJoinGroupByWaveAsync(taskCount);
+        var connectionsAfterWave1 = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+
+        //稳态第二波：泄漏看波与波之间的连接增量
+        errors.AddRange(await RunJoinGroupByWaveAsync(taskCount));
+        var connectionsAfterWave2 = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
+
+        Assert.Empty(errors);
+        if (dbType == DbType.MySql)
+        {
+            Assert.True(connectionsAfterWave2 - connectionsAfterWave1 <= 25,
+                $"connection leak suspected: {connectionsAfterWave1} -> {connectionsAfterWave2}");
+        }
+    }
+
+    private async Task<List<Exception>> RunJoinGroupByWaveAsync(int taskCount)
+    {
         var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
         var tasks = Enumerable.Range(1, taskCount).Select(_ => Task.Run(async () =>
         {
@@ -240,13 +266,6 @@ public partial class RepositoryTest
             }
         })).ToArray();
         await Task.WhenAll(tasks);
-
-        var connectionsAfter = dbType == DbType.MySql ? await GetMySqlConnectionCountAsync() : 0;
-        Assert.Empty(errors);
-        if (dbType == DbType.MySql)
-        {
-            Assert.True(connectionsAfter - connectionsBefore <= 20,
-                $"connection leak suspected: {connectionsBefore} -> {connectionsAfter}");
-        }
+        return errors.ToList();
     }
 }

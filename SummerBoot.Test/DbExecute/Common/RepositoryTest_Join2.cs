@@ -730,4 +730,54 @@ public partial class RepositoryTest
         Assert.Equal(1, r1[0].a);
         Assert.Equal(3, r1[0].b);
     }
+
+    [Theory]
+    [InlineData(DbType.MySql)]
+    [InlineData(DbType.Pgsql)]
+    [InlineData(DbType.Oracle)]
+    [InlineData(DbType.SqlServer)]
+    [InlineData(DbType.Sqlite)]
+    public async Task TestJoinDistinctAsync(DbType dbType)
+    {
+        ChangeDb(dbType);
+        var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+        var orderDetailRepository = serviceProvider.GetService<IOrderDetailRepository>();
+
+        var name = GetRandomName();
+        var orderHeader = new OrderHeader()
+        {
+            CreateTime = DateTime.Now,
+            OrderNo = name,
+            State = 1
+        };
+        await orderHeaderRepository.InsertAsync(orderHeader);
+        await orderDetailRepository.InsertAsync(new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "A", Quantity = 1, State = 1 });
+        await orderDetailRepository.InsertAsync(new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "B", Quantity = 2, State = 1 });
+        await orderDetailRepository.InsertAsync(new OrderDetail() { OrderHeaderId = orderHeader.Id, ProductName = "C", Quantity = 3, State = 1 });
+
+        //join产生3行、T1.Id重复3次 → 投影去重（join去重的经典场景）
+        var ids = await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .Select(x => x.T1.Id)
+            .Distinct()
+            .ToListAsync();
+        Assert.Single(ids);
+        Assert.Equal(orderHeader.Id, ids[0]);
+
+        //去重计数：1个去重后的id，而不是3个join行
+        Assert.Equal(1, await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .Select(x => x.T1.Id)
+            .Distinct()
+            .CountAsync());
+
+        //Where阶段整行去重后执行：3个明细行互不相同，去重后仍3行
+        Assert.Equal(3, await orderHeaderRepository
+            .LeftJoin(orderDetailRepository, x => x.T1.Id == x.T2.OrderHeaderId)
+            .Where(x => x.T1.OrderNo == name)
+            .Distinct()
+            .CountAsync(x => x.T1.Id == orderHeader.Id));
+    }
 }

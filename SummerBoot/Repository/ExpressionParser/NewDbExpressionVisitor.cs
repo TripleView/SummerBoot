@@ -862,10 +862,8 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     protected override Expression VisitBinary(BinaryExpression binaryExpression)
     {
-        if (MethodName == nameof(Queryable.Select))
-        {
-        }
-        else
+        //Select??????/??????Where???????
+        //(??Select????????????,?? Select(x => x.State * 2) ?????????)
         {
             if (!nodeTypeSqlBinaryOperatorsMappings.TryGetValue(binaryExpression.NodeType, out var sqlBinaryOperator))
             {
@@ -933,8 +931,6 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
             return GetWrapperExpression(tempResult);
         }
-
-        return base.VisitBinary(binaryExpression);
     }
 
     /// <summary>
@@ -1301,7 +1297,15 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                     orderBy = BuildSqlOrderByExpression(sqlSelectQueryExpression);
                 }
 
-                var tempResult = AddParentSqlSelectExpression(sqlSelectExpression, orderBy);
+                var pageTarget = sqlSelectExpression;
+                if (sqlSelectQueryExpression.ResultSetReturnOption == SqlResultSetReturnOption.Distinct)
+                {
+                    //窗口函数先于DISTINCT求值，两者不能同层：
+                    //先包一层去重子查询，ROW_NUMBER在外层对其求值，排序项改写为引用子查询输出列
+                    pageTarget = WrapDistinctForPaging(sqlSelectExpression, orderBy, out orderBy);
+                }
+
+                var tempResult = AddParentSqlSelectExpression(pageTarget, orderBy);
 
                 sqlSelectExpression = tempResult.SqlSelectExpression;
                 var pageColumnExpression = GetSqlPropertyExpression(tempResult.TableAlias, "sbRowNo");
@@ -1449,6 +1453,18 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 Query: SqlSelectQueryExpression sqlSelectQueryExpression
             } sqlSelectExpression)
         {
+            //distinct参与计数时包子查询，得到去重后的真实行数
+            if (sqlSelectQueryExpression.ResultSetReturnOption == SqlResultSetReturnOption.Distinct)
+            {
+                //行级谓词过滤在内层：既保证列引用作用域正确，又与"先过滤再去重计数"等价
+                if (hasWhere)
+                {
+                    sqlSelectQueryExpression.Where = where;
+                }
+
+                return GetWrapperExpression(BuildCountOverDistinct(sqlSelectExpression));
+            }
+
             ProcessCountCall(sqlSelectQueryExpression);
             if (hasWhere)
             {
@@ -1480,7 +1496,13 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         }
 
         var d = countSqlSelectQueryExpression.ToFormat();
-        countSqlSelectQueryExpression.Columns.Add(new SqlSelectItemExpression()
+        countSqlSelectQueryExpression.Columns.Add(BuildCountStarItem());
+        countSqlSelectQueryExpression.OrderBy = null;
+    }
+
+    private static SqlSelectItemExpression BuildCountStarItem()
+    {
+        return new SqlSelectItemExpression()
         {
             Body = new SqlFunctionCallExpression()
             {
@@ -1493,8 +1515,161 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                     new SqlAllColumnExpression()
                 }
             }
-        });
-        countSqlSelectQueryExpression.OrderBy = null;
+        };
+    }
+
+    /// <summary>
+    /// distinct查询参与计数时必须包子查询：SELECT count(*) FROM (SELECT DISTINCT ...) sb_distinct，
+    /// 否则会得到语义错误的 SELECT DISTINCT count(*)（永远只返回1行）
+    /// </summary>
+    private SqlSelectExpression BuildCountOverDistinct(SqlSelectExpression innerSqlSelectExpression)
+    {
+        var innerClone = new SqlSelectExpression()
+        {
+            DbType = dbType,
+            Query = innerSqlSelectExpression.Query.Clone(),
+            Alias = GetSqlIdentifierExpression("sb_distinct")
+        };
+        //派生表里带 order by 在SqlServer等库非法，计数也不需要排序
+        if (innerClone.Query is SqlSelectQueryExpression innerCloneQuery)
+        {
+            innerCloneQuery.OrderBy = null;
+        }
+        EnsureDistinctInnerColumns(innerClone);
+        var countQuery = new SqlSelectQueryExpression()
+        {
+            DbType = dbType,
+            Columns = new List<SqlSelectItemExpression>() { BuildCountStarItem() },
+            From = innerClone
+        };
+        return new SqlSelectExpression() { DbType = dbType, Query = countQuery };
+    }
+
+    /// <summary>
+    /// distinct子查询的内层必须有投影列，否则 SELECT DISTINCT 后无列：
+    /// 优先补实体默认列（外层聚合列可按列名引用）；join等场景把各表列展开为
+    /// 表别名_列名 的唯一别名（子查询列名必须唯一），供外层引用
+    /// </summary>
+    private void EnsureDistinctInnerColumns(SqlSelectExpression innerSqlSelectExpression)
+    {
+        if (innerSqlSelectExpression.Query is not SqlSelectQueryExpression innerQuery || innerQuery.Columns.Count > 0)
+        {
+            return;
+        }
+
+        AddDefaultColumns(innerSqlSelectExpression);
+        if (innerQuery.Columns.Count > 0)
+        {
+            return;
+        }
+
+        var tableExpressions = new List<SqlTableExpression>();
+        CollectFromTableExpressions(innerQuery.From, tableExpressions);
+        foreach (var tableExpression in tableExpressions)
+        {
+            if (!tableNameToTableInfoMap.TryGetValue(GetCacheKey(tableExpression.Name.Value), out var tableInfo))
+            {
+                continue;
+            }
+
+            tableNameToTableAliasMap.TryGetValue(GetCacheKey(tableInfo.Name), out var tableAlias);
+            foreach (var columnInfo in tableInfo.Columns)
+            {
+                innerQuery.Columns.Add(new SqlSelectItemExpression()
+                {
+                    Body = new SqlPropertyExpression()
+                    {
+                        DbType = dbType,
+                        Table = GetSqlIdentifierExpression(tableAlias),
+                        Name = GetSqlIdentifierExpression(columnInfo.Name)
+                    },
+                    Alias = GetSqlIdentifierExpression(tableAlias + "_" + columnInfo.Name)
+                });
+            }
+        }
+    }
+
+    private void CollectFromTableExpressions(SqlExpression fromExpression, List<SqlTableExpression> result)
+    {
+        if (fromExpression is SqlJoinTableExpression sqlJoinTableExpression)
+        {
+            CollectFromTableExpressions(sqlJoinTableExpression.Left, result);
+            CollectFromTableExpressions(sqlJoinTableExpression.Right, result);
+        }
+        else if (fromExpression is SqlTableExpression sqlTableExpression)
+        {
+            result.Add(sqlTableExpression);
+        }
+    }
+
+    /// <summary>
+    /// 把列引用改写为可在外层子查询别名下解析的形式：列名对齐内层输出别名。
+    /// 解决跨层引用的列名大小写/别名不一致（如Oracle下 STATE 与 State）以及展开重名列的问题
+    /// </summary>
+    private SqlExpression RewriteColumnRefForDistinctWrap(SqlExpression columnExpression,
+        SqlSelectQueryExpression innerQuery, string innerAlias)
+    {
+        if (columnExpression is not SqlPropertyExpression sqlPropertyExpression)
+        {
+            return columnExpression;
+        }
+
+        foreach (var item in innerQuery.Columns)
+        {
+            if (item.Body is SqlPropertyExpression itemPropertyExpression &&
+                itemPropertyExpression.Name?.Value != null &&
+                sqlPropertyExpression.Name?.Value != null &&
+                string.Equals(itemPropertyExpression.Name.Value, sqlPropertyExpression.Name.Value, StringComparison.OrdinalIgnoreCase) &&
+                (itemPropertyExpression.Table as SqlIdentifierExpression)?.Value ==
+                (sqlPropertyExpression.Table as SqlIdentifierExpression)?.Value)
+            {
+                return new SqlPropertyExpression()
+                {
+                    DbType = dbType,
+                    Table = GetSqlIdentifierExpression(innerAlias),
+                    Name = item.Alias ?? sqlPropertyExpression.Name
+                };
+            }
+        }
+
+        return sqlPropertyExpression;
+    }
+
+    /// <summary>
+    /// distinct分页在row_number路径下的两层包裹：
+    /// 内层 SELECT DISTINCT ...，外层对其求 ROW_NUMBER()，排序项与投影列都改写为引用子查询输出列
+    /// </summary>
+    private SqlSelectExpression WrapDistinctForPaging(SqlSelectExpression distinctSqlSelectExpression,
+        SqlOrderByExpression orderBy, out SqlOrderByExpression rewrittenOrderBy)
+    {
+        EnsureDistinctInnerColumns(distinctSqlSelectExpression);
+        var innerQuery = (SqlSelectQueryExpression)distinctSqlSelectExpression.Query;
+
+        //子查询别名沿用排序列引用的表别名，改写后的引用即可在外层解析到子查询输出列
+        var firstOrderItem = orderBy.Items.FirstOrDefault();
+        var aliasValue = ((firstOrderItem?.Body as SqlPropertyExpression)?.Table as SqlIdentifierExpression)?.Value ?? "sb_distinct_page";
+        distinctSqlSelectExpression.Alias = GetSqlIdentifierExpression(aliasValue);
+
+        rewrittenOrderBy = new SqlOrderByExpression()
+        {
+            Items = orderBy.Items.Select(item => new SqlOrderByItemExpression()
+            {
+                Body = RewriteColumnRefForDistinctWrap(item.Body, innerQuery, aliasValue),
+                OrderByType = item.OrderByType
+            }).ToList()
+        };
+
+        var middleQuery = new SqlSelectQueryExpression()
+        {
+            DbType = dbType,
+            Columns = innerQuery.Columns.Select(x => new SqlSelectItemExpression()
+            {
+                Body = RewriteColumnRefForDistinctWrap(x.Body, innerQuery, aliasValue),
+                Alias = x.Alias?.Clone()
+            }).ToList(),
+            From = distinctSqlSelectExpression
+        };
+        return new SqlSelectExpression() { DbType = dbType, Query = middleQuery };
     }
 
     public virtual Expression VisitToUpdate(MethodCallExpression toUpdateCall)
@@ -1556,10 +1731,20 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 } sqlSelectExpression)
             {
                 var internalPageable = ((WrapperExpression)sourceExpression).InternalPageable;
-                var countSqlSelectQueryExpression = sqlSelectQueryExpression.Clone();
-                ProcessCountCall(countSqlSelectQueryExpression);
                 AddDefaultColumns(sqlSelectExpression);
-                var countSqlExpression = GetSqlSelectExpression(countSqlSelectQueryExpression);
+                SqlExpression countSqlExpression;
+                if (sqlSelectQueryExpression.ResultSetReturnOption == SqlResultSetReturnOption.Distinct)
+                {
+                    //distinct的分页计数要数去重后的真实行数
+                    countSqlExpression = BuildCountOverDistinct(sqlSelectExpression);
+                }
+                else
+                {
+                    var countSqlSelectQueryExpression = sqlSelectQueryExpression.Clone();
+                    ProcessCountCall(countSqlSelectQueryExpression);
+                    countSqlExpression = GetSqlSelectExpression(countSqlSelectQueryExpression);
+                }
+
                 var pageSqlSelectExpression =
                     ParsingPage(sqlSelectExpression, internalPageable.Skip, internalPageable.Take);
                 return GetWrapperExpression(pageSqlSelectExpression, countSqlExpression: countSqlExpression,
@@ -1578,13 +1763,21 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 Query: SqlSelectQueryExpression sqlSelectQueryExpression
             } sqlSelectExpression)
         {
-            var countSqlSelectQueryExpression = sqlSelectQueryExpression.Clone();
-            ProcessCountCall(countSqlSelectQueryExpression);
             var offset = (pageable.PageNumber - 1) * pageable.PageSize;
             AddDefaultColumns(sqlSelectExpression);
+            SqlSelectExpression countSqlExpression;
+            if (sqlSelectQueryExpression.ResultSetReturnOption == SqlResultSetReturnOption.Distinct)
+            {
+                //distinct的分页计数要数去重后的真实行数
+                countSqlExpression = BuildCountOverDistinct(sqlSelectExpression);
+            }
+            else
+            {
+                var countSqlSelectQueryExpression = sqlSelectQueryExpression.Clone();
+                ProcessCountCall(countSqlSelectQueryExpression);
+                countSqlExpression = GetSqlSelectExpression(countSqlSelectQueryExpression);
+            }
             var pageSqlSelectExpression = ParsingPage(sqlSelectExpression, offset, pageable.PageSize);
-
-            var countSqlExpression = GetSqlSelectExpression(countSqlSelectQueryExpression);
             return new SqlSelectExpressionToPageOutputDto()
             {
                 PageSqlSelectExpression = pageSqlSelectExpression,
@@ -1636,6 +1829,39 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             }
         };
         var sqlSelectQueryExpression = GetSqlSelectQueryExpression(sourceSqlExpression);
+        //distinct参与聚合时必须包子查询：SELECT Sum(p0.State) FROM (SELECT DISTINCT ...) p0
+        //（把内层结果集以聚合列引用的表别名做别名，外层函数列无需改写即可解析到内层投影列）
+        if (sqlSelectQueryExpression.ResultSetReturnOption == SqlResultSetReturnOption.Distinct &&
+            sourceSqlExpression is SqlSelectExpression innerDistinctSelectExpression)
+        {
+            EnsureDistinctInnerColumns(innerDistinctSelectExpression);
+
+            var aliasValue = ((columnSqlExpression as SqlPropertyExpression)?.Table as SqlIdentifierExpression)?.Value ?? "sb_distinct";
+            innerDistinctSelectExpression.Alias = GetSqlIdentifierExpression(aliasValue);
+            var outerColumn = RewriteColumnRefForDistinctWrap(columnSqlExpression, sqlSelectQueryExpression, aliasValue);
+            var outerFunctionCallExpression = new SqlFunctionCallExpression()
+            {
+                Name = new SqlIdentifierExpression()
+                {
+                    Value = functionName
+                },
+                Arguments = new List<SqlExpression>()
+                {
+                    outerColumn
+                }
+            };
+            var outerQuery = new SqlSelectQueryExpression()
+            {
+                DbType = dbType,
+                Columns = new List<SqlSelectItemExpression>()
+                {
+                    new SqlSelectItemExpression() { Body = outerFunctionCallExpression }
+                },
+                From = innerDistinctSelectExpression
+            };
+            return GetWrapperExpression(new SqlSelectExpression() { DbType = dbType, Query = outerQuery });
+        }
+
         sqlSelectQueryExpression.Columns.Add(new SqlSelectItemExpression()
         {
             Body = sqlFunctionCallExpression
@@ -1970,6 +2196,13 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         {
             sqlSelectItemExpressions.AddRange(list.Select(x => (SqlSelectItemExpression)x).ToList());
         }
+        else if (bodyResult is WrapperExpression { SqlExpression: { } scalarSqlExpression })
+        {
+            //标量表达式投影，如 Select(x => x.State * 10)、Select(x => "常量")
+            sqlSelectItemExpressions.Add(scalarSqlExpression is SqlSelectItemExpression scalarItem
+                ? scalarItem
+                : new SqlSelectItemExpression() { Body = scalarSqlExpression });
+        }
         else
         {
             throw new NotSupportedException();
@@ -2262,7 +2495,11 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             }
             else
             {
-                throw new NotSupportedException(constant.Value?.ToString());
+                //其它方法上下文（Contains/EndsWith/ToUpper等映射函数的参数）统一参数化，
+                //字符串字面量不再是"只有白名单方法才能用"的特例
+                var r1 = GetSqlVariableExpressionWithValueAndDynamicName(strValue);
+
+                return GetWrapperExpression(r1);
             }
         }
         else if (constant.Value.IsNumeric())

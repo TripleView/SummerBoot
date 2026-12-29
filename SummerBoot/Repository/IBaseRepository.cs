@@ -175,11 +175,11 @@ public interface IExecuteProvider<T> : IBaseLambdaRepository
 
 
 public interface ILambdaRepository<T> :
-    IBaseLambdaRepository, ISetValueStage<T>, ISelectStage<T>, IOrderByStage<T>, IThenByStage<T>, IWhereStage<T>, IGroupByProvider<T>, ISkipStage<T>, ITakeStage<T>, ITakePageProvider<T>
+    IBaseLambdaRepository, ISetValueStage<T>, ISelectStage<T>, IOrderByStage<T>, IThenByStage<T>, IWhereStage<T>, IGroupByProvider<T>, ISkipStage<T>, ITakeStage<T>, ITakePageProvider<T>, IDistinctStage<T>
 {
 
 }
-public interface ISelectStage<T> : IExecuteProvider<T>
+public interface ISelectStage<T> : IExecuteProvider<T>, IDistinctProvider<T>
 {
 
 }
@@ -190,7 +190,15 @@ public interface ISelectProvider<T> : IBaseLambdaRepository
 
 public interface IDistinctProvider<T> : IBaseLambdaRepository
 {
-    IExecuteProvider<T> Distinct();
+    IDistinctStage<T> Distinct();
+}
+
+/// <summary>
+/// Distinct???????:????????,?Skip/Take
+/// </summary>
+public interface IDistinctStage<T> : IExecuteProvider<T>, ISkipProvider<T>, ITakeProvider<T>, ITakePageProvider<T>
+{
+
 }
 
 public interface IWhereProvider<T> : IBaseLambdaRepository
@@ -206,7 +214,8 @@ public interface IWhereStage<T> : IWhereProvider<T>,
     IExecuteProvider<T>,
     ISkipProvider<T>,
     ITakeProvider<T>,
-    ISetValueProvider<T>
+    ISetValueProvider<T>,
+    IDistinctProvider<T>
 {
 
 }
@@ -247,12 +256,12 @@ public interface ITakePageProvider<T>
     Task<Page<T>> ToPageAsync();
 }
 
-public interface ITakeStage<T> : IBaseLambdaRepository, IExecuteProvider<T>,ITakePageProvider<T>
+public interface ITakeStage<T> : IBaseLambdaRepository, IExecuteProvider<T>, ITakePageProvider<T>
 {
 
 }
 
-public interface IOrderByStage<T> : IThenByProvider<T>, ISelectProvider<T>, ISkipProvider<T>, ITakeProvider<T>,IExecuteProvider<T>
+public interface IOrderByStage<T> : IThenByProvider<T>, ISelectProvider<T>, ISkipProvider<T>, ITakeProvider<T>, IExecuteProvider<T>
 {
 
 }
@@ -328,7 +337,7 @@ public class LambdaRepository<T> : ILambdaRepository<T>
 
     public Type ElementType => typeof(T);
 
-    public IExecuteProvider<T> Distinct()
+    public IDistinctStage<T> Distinct()
     {
         var methodInfo = RepositoryMethodsCache.Distinct.MakeGenericMethod(typeof(T));
         var callExpr = Expression.Call(
