@@ -1013,10 +1013,81 @@ var propertyType = paramInfo.ValueType ?? paramInfo.Value?.GetType()
 
 ---
 
+## 七、表达式完备性与数据治理
+
+### 30. ExpressionVisitor 没有 VisitCoalesce 可重写
+
+**位置**：`NewDbExpressionVisitor.cs`
+**触发原因**：`??` 的表达式树节点是 `BinaryExpression{NodeType=Coalesce}`，不是独立节点，`ExpressionVisitor` 没有 `VisitCoalesce` 钩子，override 编译报 CS0115。
+**修复写法**：在 `VisitBinary` 开头特判 `binaryExpression.NodeType == ExpressionType.Coalesce` 翻译为 `COALESCE(left, right)`。
+
+### 31. COALESCE 函数名带限定符被解析成用户自定义函数
+
+**位置**：`NewDbExpressionVisitor.VisitBinary`（Coalesce 分支）
+**触发原因**：函数名用 `GetSqlIdentifierExpression("COALESCE")` 会套上表限定符（`test.COALESCE`），MySQL 报 `FUNCTION test.COALESCE does not exist`。
+**修复写法**：函数名用裸 `SqlIdentifierExpression{Value="COALESCE"}`（不带限定符）。
+
+### 32. COALESCE/CASE 分支常量参数化引发 Pgsql 类型推断失败与 Oracle 字符集不匹配
+
+**位置**：`GetSqlOperandExpression`
+**触发原因**：分支常量统一参数化后，pgsql 对 `COALESCE(integer, numeric)` 推断不出函数签名（42883）；Oracle 上字符串参数按 VARCHAR2 绑定与 NVARCHAR2 列在 CASE/COALESCE 里报 ORA-12704 字符集不匹配。
+**原写法**：`ConvertFixedValueExpressionToSqlVariableExpression(...)` 一刀切参数化。
+**修复写法**：数字常量走字面量 `SqlNumberExpression`（修 pgsql 推断）；字符串走参数 + Oracle 下套 `TO_NCHAR` 归一国家字符集。
+
+### 33. 表达式树里仓储实例调用与标记方法形态混淆
+
+**位置**：`NewDbExpressionVisitor` 各 `Visit*Call`
+**触发原因**：子查询写 `otherRepo.Where(...)` 时是实例调用（`Object=仓储`、`Arguments[0]=谓词`），而各处理器按标记方法形态（`Arguments[0]=源`）取参，把 `Quote(selector)` 当查询源访问，抛 `KeyNotFoundException: 'Quote'`。
+**原写法**：`this.Visit(whereCall.Arguments[0])`。
+**修复写法**：`GetQuerySourceArgument`（`node.Object ?? Arguments[0]`）/`GetQueryExtraArguments` 双形态归一，全部处理器改用。
+
+### 34. DbQueryResult.Clone 是浅拷贝——过滤条件合并污染静态 SQL 模板
+
+**位置**：`Get<T>/GetAll<T>` 的 SQL 模板缓存
+**触发原因**：`DbQueryResult.Clone()` 只复制引用，`ExecuteSqlExpression` 共享同一 AST；把全局过滤器合并进克隆体 = 直接改了 `DbQueryResultDic` 里的缓存模板，第二次调用过滤器翻倍（`IsDeleted=0 AND IsDeleted=0 AND ...`）。
+**修复写法**：合并过滤器前 `ExecuteSqlExpression = ExecuteSqlExpression.InternalClone()` 深拷贝 AST；过滤器永远在克隆后的副本上求值（也顺带解决捕获值陈旧问题）。
+
+### 35. 值携带变量（@y0）不进 CRUD 执行参数
+
+**位置**：`Get/GetAll/Update/Delete` 执行链
+**触发原因**：翻译器把过滤器里的常量收进 `this.parameters`（动态名 @y0），但 CRUD 执行只传 `DynamicParameters(entity)`，@y0 无人绑定，报 `Parameter '@y0' must be defined`。
+**修复写法**：`MergeVisitorParameters` 把 `this.parameters` 合并进执行参数；Update 执行改传 `internalResult.DynamicParameters` 而非裸实体。
+
+### 36. 链式软删除 UPDATE 目标表带别名（SqlServer 语法错误）
+
+**位置**：`VisitConstant` 链式 Delete 分支
+**触发原因**：软删除把节点换成 `SqlUpdateExpression` 但沿用了带别名的表节点，SqlServer 报 `Incorrect syntax near 'as'`（`update t as t0 ...` 非法）。
+**修复写法**：照 `ToUpdate` 分支先 `Alias = null` 再包 UPDATE。
+
+### 37. 链式 Delete 谓词渲染出带别名列，UPDATE/DELETE 的 WHERE 无法绑定
+
+**位置**：`VisitBinary` 裸列降级逻辑 + `VisitDeleteCall`
+**触发原因**：单表 UPDATE/DELETE 的 WHERE 必须裸列引用；ToUpdate 链有"Where 谓词属性降级为裸标识符"的逻辑（`CheckTopItem(ToUpdate)`），但 Delete 链没有——`DeleteAsync(predicate)` 生成 `where p0.Id = @y2`，报 `multi-part identifier p0.Id could not be bound`。
+**原写法**：降级条件只覆盖 `CheckTopItem(nameof(RepositoryMethods.ToUpdate))`。
+**修复写法**：条件扩展到 `Delete`；且 `VisitDeleteCall` 翻译谓词时压入合成 `Where` 作用域（否则 `SearchFromTop(Where)` 不命中，降级不触发）。
+
+### 38. VisitDeleteCall 只认 SqlDeleteExpression，软删除替换节点后抛 NotSupported
+
+**位置**：`VisitDeleteCall`
+**触发原因**：软删除把源节点换成了 `SqlUpdateExpression`，`is SqlDeleteExpression` 断言失败；且原逻辑 `Where = where` 直接覆盖，会抹掉已合并的自动过滤器。
+**修复写法**：按 `IWhereExpression` 判定并用 `MergeWhereIntoMainSqlExpression` 合并谓词。
+
+### 39. [ConcurrencyCheck] 与 DataAnnotations 标准特性重名
+
+**位置**：测试实体 + 特性识别逻辑
+**触发原因**：`System.ComponentModel.DataAnnotations` 已有同名 `ConcurrencyCheckAttribute`，自建同名特性导致 `[ConcurrencyCheck]` 引用歧义（CS0104/CS1614）。
+**原写法**：自建 `SummerBoot.Repository.Attributes.ConcurrencyCheckAttribute`。
+**修复写法**：不再自建——直接使用 BCL 的 `System.ComponentModel.DataAnnotations.ConcurrencyCheckAttribute`（EF 同款），识别逻辑只认这一个。
+
+---
+
 ## 附：经验教训
 
 1. **"看起来是笔误"的代码可能承担着意外的载重语义**（见 #21）——修改反射/匹配类逻辑前，必须先确认现有行为是否被其它机制依赖，改完要跑全量回归而非局部；
 2. **资源释放要看清所有权**（见 #5）——返回 `yield return` 懒迭代器的方法，资源所有权已移交给迭代器，外层 finally 提前释放会破坏求值时序；
 3. **终结器里抛异常 = 进程直接终止**（见 #11）——终结器必须 try/catch 兜底，`async void` 同理；
 4. **并发测试的价值**（见 #14、#1）——本次的连接泄漏与空引用问题都是由新加的并发/泄漏检测用例实战抓出的：`TestConcurrentMixedOperationsNoLeakAsync` 等用例以"内存增长 < 60MB、连接数不持续增长、90 并发全成功"作为泄漏信号；
-5. **全量测试随机截断 ≠ 测试不稳定**，可能是宿主进程被杀（见 #11）——用 `dotnet test --blame` 生成 Sequence XML 可以直接定位崩溃时刻"在飞"的用例与退出原因。
+5. **全量测试随机截断 ≠ 测试不稳定**，可能是宿主进程被杀（见 #11）——用 `dotnet test --blame` 生成 Sequence XML 可以直接定位崩溃时刻"在飞"的用例与退出原因；
+6. **SQL 模板缓存 × 按调用变化的值 = 陈旧数据**（见 #34/35）——静态缓存的 SQL 模板只能含"类型级"内容（列、结构），凡带值的东西（过滤器捕获值、软删除标记）必须在每次调用的克隆体上求值并把参数合并进执行参数；
+7. **新增 SQL 节点时先数清楚执行路径**（见 #35）——链式查询的参数从 AST 值携带变量收集，CRUD 的参数从实体/显式 DynamicParameters 来，两条路的绑定机制不同，只改一条必炸另一条；
+8. **同一物理表的多实体映射要按引用区分**（见 #34 同篇）——表名→类型/表信息的映射按表名键会互相覆盖，按 AST 节点引用做键才能消歧。

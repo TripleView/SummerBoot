@@ -43,6 +43,11 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     private bool isSqlite;
     private bool isPgsql;
 
+    private bool useBareColumn;
+
+    //keyed by table expression reference: several entity types may map to the same table name
+    private readonly Dictionary<SqlTableExpression, Type> tableExpressionToEntityTypeMap = new Dictionary<SqlTableExpression, Type>();
+
 
     public NewDbExpressionVisitor(DatabaseUnit databaseUnit)
     {
@@ -414,6 +419,149 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     }
 
     /// <summary>
+    /// 取查询链的源：标记方法形态取Arguments[0]，实例调用形态（表达式树里直接调用仓储接口方法）取Object
+    /// </summary>
+    private Expression GetQuerySourceArgument(MethodCallExpression node)
+    {
+        return node.Object ?? node.Arguments[0];
+    }
+
+    /// <summary>
+    /// 取查询链源之外的实参（lambda、常量参数等）
+    /// </summary>
+    private List<Expression> GetQueryExtraArguments(MethodCallExpression node)
+    {
+        return node.Object != null ? node.Arguments.ToList() : node.Arguments.Skip(1).ToList();
+    }
+
+    /// <summary>
+    /// 子查询算子翻译：Any→EXISTS、All→NOT EXISTS(条件取反)、Contains→IN(子查询)。
+    /// 仅当调用目标是"仓储链"（链根是仓储）时生效，内存集合的Any/Contains不受影响
+    /// </summary>
+    private bool TryVisitSubQueryOperator(MethodCallExpression node, out Expression result)
+    {
+        result = null;
+        var methodName = node.Method.Name;
+        if (methodName != "Any" && methodName != "All" && methodName != "Contains")
+        {
+            return false;
+        }
+
+        //实例调用取Object，扩展调用取第一个参数
+        var sourceChain = node.Object ?? node.Arguments.FirstOrDefault();
+        if (sourceChain == null || !IsQueryChainRooted(sourceChain))
+        {
+            return false;
+        }
+
+        if (this.Visit(sourceChain) is not WrapperExpression subWrapper ||
+            subWrapper.SqlExpression is not SqlSelectExpression subSelectExpression)
+        {
+            return false;
+        }
+
+        if (methodName == "Contains")
+        {
+            //item IN (SELECT ...)：要求子查询是单列投影
+            if (node.Arguments.Count < 2 ||
+                subSelectExpression.Query is not SqlSelectQueryExpression { Columns.Count: 1 })
+            {
+                throw new NotSupportedException(
+                    "Contains子查询要求单列投影，如 orderDetailRepository.Select(d => d.OrderHeaderId).Contains(x.Id)");
+            }
+
+            var itemSql = ConvertFixedValueExpressionToSqlVariableExpression(
+                GetSqlExpression(this.Visit(node.Arguments[node.Arguments.Count - 1])));
+            result = GetWrapperExpression(new SqlInExpression()
+            {
+                DbType = dbType,
+                Body = itemSql,
+                SubQuery = subSelectExpression
+            });
+            return true;
+        }
+
+        //Any / All：谓词合并进子查询的where
+        var predicateArgument = node.Object != null
+            ? node.Arguments.FirstOrDefault()
+            : node.Arguments.Skip(1).FirstOrDefault();
+        if (predicateArgument != null)
+        {
+            var lambda = (LambdaExpression)this.StripQuotes(predicateArgument);
+            var predSql = ConvertBooleanValueToSqlBinaryExpression(GetSqlExpression(this.Visit(lambda)));
+            if (methodName == "All")
+            {
+                //All(predicate) ≡ NOT EXISTS(... WHERE NOT predicate)
+                predSql = new SqlNotExpression()
+                {
+                    DbType = dbType,
+                    Body = predSql
+                };
+            }
+
+            subSelectExpression = (SqlSelectExpression)MergeWhereIntoMainSqlExpression(subSelectExpression, predSql);
+        }
+
+        EnsureSubQueryColumns(subSelectExpression);
+        result = GetWrapperExpression(new SqlExistsExpression()
+        {
+            DbType = dbType,
+            Body = subSelectExpression,
+            IsNot = methodName == "All"
+        });
+        return true;
+    }
+
+    /// <summary>
+    /// 判断表达式是否是"仓储链"（沿方法链下探到仓储根，支持常量仓储与闭包变量仓储）
+    /// </summary>
+    private bool IsQueryChainRooted(Expression source)
+    {
+        var current = source;
+        while (current is MethodCallExpression methodCallExpression)
+        {
+            current = methodCallExpression.Object ?? methodCallExpression.Arguments.FirstOrDefault();
+            if (current == null)
+            {
+                return false;
+            }
+        }
+
+        if (current is ConstantExpression { Value: IBaseLambdaRepository })
+        {
+            return true;
+        }
+
+        if (GetMemberExpressionLastExpression(current) is not ConstantExpression)
+        {
+            return false;
+        }
+
+        try
+        {
+            return GetValue(current) is IBaseLambdaRepository;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// EXISTS子查询允许无投影（按SELECT *处理），IN子查询要求单列投影
+    /// </summary>
+    private void EnsureSubQueryColumns(SqlSelectExpression selectExpression)
+    {
+        if (selectExpression.Query is SqlSelectQueryExpression query && query.Columns.Count == 0)
+        {
+            query.Columns.Add(new SqlSelectItemExpression()
+            {
+                Body = new SqlAllColumnExpression()
+            });
+        }
+    }
+
+    /// <summary>
     /// 解析group by里的key，比如x.Key、x.Key.OrderNo
     /// </summary>
     private bool TryVisitGroupKey(MemberExpression memberExpression, out Expression result)
@@ -474,6 +622,15 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         var lastMethodCallName = "";
         Expression result = null;
         methodCallStack.Push(methodName);
+
+        //子查询算子：Any/All/Contains 作用在"仓储链"上时翻译为 EXISTS / IN(子查询)，
+        //作用在内存集合上时返回false走原有路径
+        if (TryVisitSubQueryOperator(node, out var subQueryResult))
+        {
+            lastMethodCallName = methodCallStack.Pop();
+            lastMethodCalls.Add(lastMethodCallName);
+            return subQueryResult;
+        }
 
         switch (methodName)
         {
@@ -862,6 +1019,25 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     protected override Expression VisitBinary(BinaryExpression binaryExpression)
     {
+        //a ?? b → COALESCE(a, b)（Coalesce是二元节点，ExpressionVisitor没有独立的VisitCoalesce）
+        if (binaryExpression.NodeType == ExpressionType.Coalesce)
+        {
+            var coalesceLeft = GetSqlOperandExpression(binaryExpression.Left);
+            var coalesceRight = GetSqlOperandExpression(binaryExpression.Right);
+            return GetWrapperExpression(new SqlFunctionCallExpression()
+            {
+                Name = new SqlIdentifierExpression()
+                {
+                    Value = "COALESCE"
+                },
+                Arguments = new List<SqlExpression>()
+                {
+                    coalesceLeft,
+                    coalesceRight
+                }
+            });
+        }
+
         //Select??????/??????Where???????
         //(??Select????????????,?? Select(x => x.State * 2) ?????????)
         {
@@ -879,7 +1055,10 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             left = ConvertFixedValueExpressionToSqlVariableExpression(left);
             right = ConvertFixedValueExpressionToSqlVariableExpression(right);
 
-            if (CheckTopItem(nameof(RepositoryMethods.ToUpdate)))
+            //update/delete statements are single-table, their where must reference bare columns
+            //(soft delete turns a chain delete into an update, same rule applies)
+            if (CheckTopItem(nameof(RepositoryMethods.ToUpdate)) ||
+                CheckTopItem(nameof(RepositoryMethods.Delete)))
             {
                 if (SearchFromTop(nameof(RepositoryMethods.Where)))
                 {
@@ -931,6 +1110,87 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
             return GetWrapperExpression(tempResult);
         }
+    }
+
+    /// <summary>
+    /// COALESCE/CASE ??????:?????????
+    /// (?????pgsql????COALESCE???????Oracle??????),???????
+    /// </summary>
+    private SqlExpression GetSqlOperandExpression(Expression operand)
+    {
+        switch (operand)
+        {
+            case ConstantExpression { Value: null }:
+                return new SqlNullExpression() { DbType = dbType };
+            case ConstantExpression { Value: string strValue }:
+                //????????:SQL???????????VARCHAR,?NVARCHAR??Oracle????????
+                return WrapOracleStringOperand(operand, GetSqlVariableExpressionWithValueAndDynamicName(strValue));
+            case ConstantExpression numericConstant when numericConstant.Value.IsNumeric():
+                return GetSqlNumberExpression(Convert.ToDecimal(numericConstant.Value));
+            case ConstantExpression { Value: bool boolValue }:
+                return new SqlBoolExpression() { Value = boolValue };
+        }
+
+        var operandSqlExpression = ConvertFixedValueExpressionToSqlVariableExpression(GetSqlExpression(this.Visit(operand)));
+        return WrapOracleStringOperand(operand, operandSqlExpression);
+    }
+
+    /// <summary>
+    /// Oracle???????VARCHAR2????,?EF???NVARCHAR2??CASE/COALESCE?
+    /// ????????(ORA-12704),???TO_NCHAR????????
+    /// </summary>
+    private SqlExpression WrapOracleStringOperand(Expression operand, SqlExpression operandSqlExpression)
+    {
+        if (isOracle && operand.Type == typeof(string))
+        {
+            return new SqlFunctionCallExpression()
+            {
+                Name = new SqlIdentifierExpression()
+                {
+                    Value = "TO_NCHAR"
+                },
+                Arguments = new List<SqlExpression>()
+                {
+                    operandSqlExpression
+                }
+            };
+        }
+
+        return operandSqlExpression;
+    }
+
+    protected override Expression VisitConditional(ConditionalExpression node)
+    {
+        //三元表达式 a ? b : c → CASE WHEN a THEN b ELSE c END
+        var test = GetSqlExpression(this.Visit(node.Test));
+        test = ConvertBooleanValueToSqlBinaryExpression(test);
+        //裸布尔列作条件时补 = 1，保证在SqlServer等库上合法
+        if (test is SqlPropertyExpression || test is SqlIdentifierExpression)
+        {
+            test = new SqlBinaryExpression()
+            {
+                Left = test,
+                Operator = SqlBinaryOperator.EqualTo,
+                Right = GetSqlNumberExpression(1)
+            };
+        }
+
+        var ifTrue = GetSqlOperandExpression(node.IfTrue);
+        var ifFalse = GetSqlOperandExpression(node.IfFalse);
+        return GetWrapperExpression(new SqlCaseExpression()
+        {
+            DbType = dbType,
+            Items = new List<SqlCaseItemExpression>()
+            {
+                new SqlCaseItemExpression()
+                {
+                    DbType = dbType,
+                    Condition = test,
+                    Value = ifTrue
+                }
+            },
+            Else = ifFalse
+        });
     }
 
     /// <summary>
@@ -1101,10 +1361,23 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         if (deleteCall.Arguments.Count == 2)
         {
             var lambda = (LambdaExpression)this.StripQuotes(deleteCall.Arguments[1]);
-            var where = GetSqlExpression(this.Visit(lambda));
-            if (sqlExpression is SqlDeleteExpression sqlDeleteExpression)
+            //push a synthetic Where scope so the predicate translates exactly like a Where predicate
+            //(single-table delete/update targets need bare columns)
+            methodCallStack.Push(nameof(RepositoryMethods.Where));
+            SqlExpression where;
+            try
             {
-                sqlDeleteExpression.Where = where;
+                where = GetSqlExpression(this.Visit(lambda));
+            }
+            finally
+            {
+                methodCallStack.Pop();
+            }
+            //soft delete turns the node into an update, plain delete keeps SqlDeleteExpression;
+            //both merge the predicate into the where (auto filters may already be there)
+            if (sqlExpression is IWhereExpression)
+            {
+                MergeWhereIntoMainSqlExpression(sqlExpression, where);
             }
             else
             {
@@ -1417,7 +1690,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     public virtual Expression VisitDistinctCall(MethodCallExpression firstOrDefaultCall)
     {
         var methodName = firstOrDefaultCall.Method.Name;
-        var sourceExpression = this.Visit(firstOrDefaultCall.Arguments[0]);
+        var sourceExpression = this.Visit(GetQuerySourceArgument(firstOrDefaultCall));
         var sqlSourceExpression = GetSqlExpression(sourceExpression);
         if (sqlSourceExpression is SqlSelectExpression
             {
@@ -1436,13 +1709,14 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     public virtual Expression VisitCount(MethodCallExpression countCall)
     {
-        var sourceExpression = this.Visit(countCall.Arguments[0]);
+        var sourceExpression = this.Visit(GetQuerySourceArgument(countCall));
         var sqlSourceExpression = GetSqlExpression(sourceExpression);
         SqlExpression where = null;
         var hasWhere = false;
-        if (countCall.Arguments.Count == 2)
+        var countExtraArguments = GetQueryExtraArguments(countCall);
+        if (countExtraArguments.Count == 1)
         {
-            var lambda = (LambdaExpression)this.StripQuotes(countCall.Arguments[1]);
+            var lambda = (LambdaExpression)this.StripQuotes(countExtraArguments[0]);
             var whereExpression = this.Visit(lambda);
             where = GetSqlExpression(whereExpression);
             hasWhere = true;
@@ -1942,19 +2216,20 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     public virtual Expression VisitSkipTakeCall(MethodCallExpression skipTakeExpression)
     {
         var methodName = skipTakeExpression.Method.Name;
-        var arg0 = skipTakeExpression.Arguments[0];
+        var arg0 = GetQuerySourceArgument(skipTakeExpression);
+        var skipTakeExtraArguments = GetQueryExtraArguments(skipTakeExpression);
         Expression sourceExpression = null;
         var offset = 0;
         var pageSize = -1;
         if (methodName == nameof(Queryable.Take))
         {
-            var takeSqlExpression = this.Visit(skipTakeExpression.Arguments[1]);
+            var takeSqlExpression = this.Visit(skipTakeExtraArguments[0]);
             var pageSizeSqlExpression = GetSqlNumberExpression(takeSqlExpression);
             pageSize = (int)pageSizeSqlExpression.Value;
             if (arg0 is MethodCallExpression { Method: { Name: nameof(Queryable.Skip) } } leftMethodCallExpression)
             {
-                sourceExpression = this.Visit(leftMethodCallExpression.Arguments[0]);
-                var skipExpression = this.Visit(leftMethodCallExpression.Arguments[1]);
+                sourceExpression = this.Visit(GetQuerySourceArgument(leftMethodCallExpression));
+                var skipExpression = this.Visit(GetQueryExtraArguments(leftMethodCallExpression)[0]);
                 var offsetSqlNumberExpression = GetSqlNumberExpression(skipExpression);
                 offset = (int)offsetSqlNumberExpression.Value;
             }
@@ -1966,7 +2241,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         else if (methodName == nameof(Queryable.Skip))
         {
             sourceExpression = this.Visit(arg0);
-            var skipExpression = this.Visit(skipTakeExpression.Arguments[1]);
+            var skipExpression = this.Visit(skipTakeExtraArguments[0]);
             var offsetSqlNumberExpression = GetSqlNumberExpression(skipExpression);
             offset = (int)offsetSqlNumberExpression.Value;
         }
@@ -1996,9 +2271,9 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         }
         else
         {
-            var tempResult = this.Visit(whereCall.Arguments[0]);
+            var tempResult = this.Visit(GetQuerySourceArgument(whereCall));
             var sourceExpression = GetSqlExpression(tempResult);
-            var lambda = (LambdaExpression)this.StripQuotes(whereCall.Arguments[1]);
+            var lambda = (LambdaExpression)this.StripQuotes(GetQueryExtraArguments(whereCall)[0]);
             var bodyExpression = this.Visit(lambda);
             var tempBodyExpression = GetSqlExpression(bodyExpression);
 
@@ -2017,10 +2292,10 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             throw new Exception("Having must be generic method");
         }
 
-        var tempResult = this.Visit(havingCall.Arguments[0]);
+        var tempResult = this.Visit(GetQuerySourceArgument(havingCall));
 
         //参数类型为IGroupContext<TKey,T>或IGrouping<TKey,...>，取出key类型做校验
-        var predicateParameterType = ((LambdaExpression)this.StripQuotes(havingCall.Arguments[1])).Parameters[0].Type;
+        var predicateParameterType = ((LambdaExpression)this.StripQuotes(GetQueryExtraArguments(havingCall)[0])).Parameters[0].Type;
         var predicateKeyType = predicateParameterType.IsGenericType
             ? predicateParameterType.GetGenericArguments()[0]
             : predicateParameterType;
@@ -2031,7 +2306,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         }
 
         var sourceExpression = GetSqlExpression(tempResult);
-        var lambda = (LambdaExpression)this.StripQuotes(havingCall.Arguments[1]);
+        var lambda = (LambdaExpression)this.StripQuotes(GetQueryExtraArguments(havingCall)[0]);
         var bodyExpression = this.Visit(lambda);
         var tempBodyExpression = GetSqlExpression(bodyExpression);
 
@@ -2096,6 +2371,91 @@ public class NewDbExpressionVisitor : ExpressionVisitor
     /// <param name="where"></param>
     /// <returns></returns>
     /// <exception cref="NotSupportedException"></exception>
+    /// <summary>
+    /// Find the optimistic-lock version column of an entity type, or null when absent.
+    /// The property lookup is cached in ConcurrencyCheckCache (shared with the repository).
+    /// </summary>
+    private ColumnInfo GetConcurrencyVersionColumn(Type entityType, TableInfo table)
+    {
+        var versionProperty = databaseUnit.GetConcurrencyProperty(entityType);
+        return versionProperty == null ? null : table.GetColumnInfo(versionProperty);
+    }
+
+    /// <summary>
+    /// Translate a filter lambda to a sql predicate. bareColumn=true renders columns without
+    /// table qualifier (single-table UPDATE/DELETE/GET sql), false keeps the normal table alias.
+    /// Pushes a synthetic Where scope so constants and variables resolve like a real Where predicate,
+    /// and restores all visitor state afterwards.
+    /// </summary>
+    /// <summary>
+    /// Value-carrying variables created during translation live in this.parameters; CRUD paths
+    /// execute with their own DynamicParameters, so merge the visitor parameters in.
+    /// </summary>
+    private void MergeVisitorParameters(DynamicParameters target)
+    {
+        foreach (var item in this.parameters.GetParamInfos)
+        {
+            target.GetParamInfos[item.Key] = item.Value;
+        }
+    }
+
+    private SqlExpression VisitFilterLambda(LambdaExpression filter, bool bareColumn)
+    {
+        var oldUseBareColumn = useBareColumn;
+        var oldIndex = index;
+        var oldLastMethodCallsCount = lastMethodCalls.Count;
+        useBareColumn = bareColumn;
+        methodCallStack.Push(nameof(Queryable.Where));
+        try
+        {
+            var bodyResult = this.Visit(filter);
+            var sql = GetSqlExpression(bodyResult);
+            return ConvertBooleanValueToSqlBinaryExpression(sql);
+        }
+        finally
+        {
+            methodCallStack.Pop();
+            useBareColumn = oldUseBareColumn;
+            index = oldIndex;
+            while (lastMethodCalls.Count > oldLastMethodCallsCount)
+            {
+                lastMethodCalls.RemoveAt(lastMethodCalls.Count - 1);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Auto filter conditions of an entity: soft-delete IsDeleted = false plus registered global filters.
+    /// </summary>
+    private List<SqlExpression> GetEntityFilterConditions(Type entityType, bool bareColumn)
+    {
+        var result = new List<SqlExpression>();
+        var softDeleteProperty = databaseUnit.GetSoftDeleteProperty(entityType);
+        if (softDeleteProperty != null)
+        {
+            var parameter = Expression.Parameter(entityType, "x");
+            var body = Expression.Equal(Expression.Property(parameter, softDeleteProperty), Expression.Constant(false));
+            result.Add(VisitFilterLambda(Expression.Lambda(body, parameter), bareColumn));
+        }
+
+        foreach (var globalFilter in databaseUnit.GetGlobalFilters(entityType))
+        {
+            result.Add(VisitFilterLambda(globalFilter.Filter, bareColumn));
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Merge the auto filters (soft delete, global filters) into a where holder (select/update/delete).
+    /// </summary>
+    private void ApplyEntityFilters(SqlExpression target, Type entityType, bool bareColumn)
+    {
+        foreach (var condition in GetEntityFilterConditions(entityType, bareColumn))
+        {
+            MergeWhereIntoMainSqlExpression(target, condition);
+        }
+    }
     private SqlExpression MergeWhereIntoMainSqlExpression(SqlExpression mainSqlExpression, SqlExpression where)
     {
         if (mainSqlExpression is IWhereExpression whereExpression)
@@ -2127,8 +2487,8 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     public virtual Expression VisitOrderByCall(MethodCallExpression whereCall)
     {
-        var sourceExpression = this.Visit(whereCall.Arguments[0]);
-        var lambda = (LambdaExpression)this.StripQuotes(whereCall.Arguments[1]);
+        var sourceExpression = this.Visit(GetQuerySourceArgument(whereCall));
+        var lambda = (LambdaExpression)this.StripQuotes(GetQueryExtraArguments(whereCall)[0]);
         var bodyExpression = this.Visit(lambda);
         var bodySqlExpression = GetSqlExpression(bodyExpression);
         SqlOrderByType orderByType;
@@ -2165,8 +2525,8 @@ public class NewDbExpressionVisitor : ExpressionVisitor
 
     public virtual Expression VisitSelectCall(MethodCallExpression selectCall)
     {
-        var sourceExpression = this.Visit(selectCall.Arguments[0]);
-        var lambda = (LambdaExpression)this.StripQuotes(selectCall.Arguments[1]);
+        var sourceExpression = this.Visit(GetQuerySourceArgument(selectCall));
+        var lambda = (LambdaExpression)this.StripQuotes(GetQueryExtraArguments(selectCall)[0]);
         var bodyResult = this.Visit(lambda);
         var tableInfo = GetTableInfo(lambda.Body.Type);
         var sqlSelectItemExpressions = new List<SqlSelectItemExpression>();
@@ -2246,8 +2606,8 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         {
             throw new Exception("group by must be generic method");
         }
-        var sourceExpression = this.Visit(groupByCall.Arguments[0]);
-        var lambda = (LambdaExpression)this.StripQuotes(groupByCall.Arguments[1]);
+        var sourceExpression = this.Visit(GetQuerySourceArgument(groupByCall));
+        var lambda = (LambdaExpression)this.StripQuotes(GetQueryExtraArguments(groupByCall)[0]);
         //用keySelector的返回类型作为key类型，兼容GroupBy<T, TKey>和GroupBy<T1, T2, TKey>等多种形态
         this.context.GroupKeyType = lambda.ReturnType;
         var bodyExpression = this.Visit(lambda);
@@ -2404,6 +2764,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         var tableNameKey = GetCacheKey(tableInfo.Name);
         tableNameToTableAliasMap.TryGetValue(tableNameKey, out string tableAlias);
         sqlTableExpression.Alias = GetSqlIdentifierExpression(tableAlias);
+        tableExpressionToEntityTypeMap[sqlTableExpression] = type;
         return sqlTableExpression;
     }
 
@@ -2436,11 +2797,41 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 var lastMethodName = methodCallStack.Last();
                 if (lastMethodName == nameof(RepositoryMethods.Delete))
                 {
-                    r1 = new SqlDeleteExpression()
+                    var chainSoftDeleteProperty = databaseUnit.GetSoftDeleteProperty(baseRepository.ElementType);
+                    if (chainSoftDeleteProperty != null)
                     {
-                        DbType = dbType,
-                        Table = r1
-                    };
+                        //soft delete: UPDATE ... SET flag = true, the chain where merges afterwards
+                        if (r1 is SqlTableExpression softDeleteTableExpressionNode)
+                        {
+                            //UPDATE target must not carry an alias (SqlServer rejects "update t as t0")
+                            softDeleteTableExpressionNode.Alias = null;
+                        }
+
+                        var softDeleteUpdateExpression = new SqlUpdateExpression()
+                        {
+                            DbType = dbType,
+                            Table = r1
+                        };
+                        var softDeleteTable = this.GetTableInfo(baseRepository.ElementType);
+                        var isDeletedColumn = softDeleteTable.Columns.FirstOrDefault(x => x.PropertyName == chainSoftDeleteProperty.Name);
+                        softDeleteUpdateExpression.Items.Add(new SqlBinaryExpression()
+                        {
+                            Left = GetSqlIdentifierExpression(isDeletedColumn.Name),
+                            Operator = SqlBinaryOperator.EqualTo,
+                            Right = GetSqlVariableExpressionWithValueAndDynamicName(true)
+                        });
+                        r1 = softDeleteUpdateExpression;
+                    }
+                    else
+                    {
+                        r1 = new SqlDeleteExpression()
+                        {
+                            DbType = dbType,
+                            Table = r1
+                        };
+                    }
+
+                    ApplyEntityFilters(r1, baseRepository.ElementType, true);
                 }
                 else if (lastMethodName == nameof(RepositoryMethods.ToUpdate))
                 {
@@ -2454,6 +2845,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                         DbType = dbType,
                         Table = r1
                     };
+                    ApplyEntityFilters(r1, baseRepository.ElementType, true);
                 }
                 else
                 {
@@ -2618,7 +3010,7 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         var sqlPropertyExpression = new SqlPropertyExpression()
         {
             DbType = dbType,
-            Table = GetSqlIdentifierExpression(tableAlias),
+            Table = useBareColumn ? null : GetSqlIdentifierExpression(tableAlias),
             Name = GetSqlIdentifierExpression(columnInfo.Name)
         };
         return sqlPropertyExpression;
@@ -2635,6 +3027,28 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         if (TryVisitGroupKey(memberExpression, out var groupKeyResult))
         {
             return groupKeyResult;
+        }
+
+        //闭包变量持有的仓储（表达式树里表现为成员访问）：语义上等价于常量仓储，
+        //交给常量分支构建查询源，支撑 Where(x => otherRepo.Where(...).Any()) 这类子查询
+        if (GetMemberExpressionLastExpression(memberExpression) is ConstantExpression &&
+            GetValue(memberExpression) is IBaseLambdaRepository closureRepository)
+        {
+            return this.Visit(Expression.Constant(closureRepository));
+        }
+
+        //可空类型 HasValue → col IS NOT NULL（三元判断可空字段时用）
+        if (memberExpression.Member.Name == "HasValue" &&
+            memberExpression.Member.DeclaringType?.IsNullable() == true &&
+            memberExpression.Expression != null)
+        {
+            var innerExpression = GetSqlExpression(this.Visit(memberExpression.Expression));
+            return GetWrapperExpression(new SqlBinaryExpression()
+            {
+                Left = innerExpression,
+                Operator = SqlBinaryOperator.IsNot,
+                Right = new SqlNullExpression() { DbType = dbType }
+            });
         }
 
         if (scopes.Any())
@@ -3035,11 +3449,18 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         else if (sqlExpression is SqlTableExpression s2)
         {
             var query = GetSqlSelectQueryExpression(sqlExpression);
-            return new SqlSelectExpression()
+            var selectExpression = new SqlSelectExpression()
             {
                 DbType = this.dbType,
                 Query = query
             };
+            //soft-delete/global filters: applied exactly once when a base table is wrapped into a select
+            if (tableExpressionToEntityTypeMap.TryGetValue(s2, out var filterEntityType))
+            {
+                ApplyEntityFilters(selectExpression, filterEntityType, false);
+            }
+
+            return selectExpression;
         }
 
         throw new NotSupportedException(nameof(GetSqlSelectExpression));
@@ -3234,10 +3655,16 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 Table = tableExpression
             };
 
+            var versionColumn = GetConcurrencyVersionColumn(typeof(T), table);
             var columns = table.Columns.Where(it => !it.IsKey && !it.IsIgnoreWhenUpdate && !it.IsIgnore).ToList();
 
             foreach (var column in columns)
             {
+                if (versionColumn != null && column.Name == versionColumn.Name)
+                {
+                    continue;
+                }
+
                 var columnName = column.Name;
 
                 updateExpression.Items.Add(new SqlBinaryExpression()
@@ -3248,17 +3675,47 @@ public class NewDbExpressionVisitor : ExpressionVisitor
                 });
             }
 
+            //optimistic lock: SET Version = @Version + 1
+            if (versionColumn != null)
+            {
+                updateExpression.Items.Add(new SqlBinaryExpression()
+                {
+                    Left = GetSqlIdentifierExpression(versionColumn.Name),
+                    Operator = SqlBinaryOperator.EqualTo,
+                    Right = new SqlBinaryExpression()
+                    {
+                        Left = GetSqlVariableExpressionWithSpecifiedName(versionColumn.Name),
+                        Operator = SqlBinaryOperator.Add,
+                        Right = GetSqlNumberExpression(1)
+                    }
+                });
+            }
+
             return updateExpression;
         });
 
         sqlExpressionKeyColumnDic.TryGetValue(key, out var keyColumns);
         sqlUpdateExpression = sqlUpdateExpression.Clone();
         sqlUpdateExpression.Where = BuildWhereExpression(updateEntity, keyColumns);
+        //optimistic lock: AND Version = @Version (bound from the entity at execution time)
+        var updateVersionColumn = GetConcurrencyVersionColumn(typeof(T), this.GetTableInfo(typeof(T)));
+        if (updateVersionColumn != null)
+        {
+            MergeWhereIntoMainSqlExpression(sqlUpdateExpression, new SqlBinaryExpression()
+            {
+                Left = GetSqlIdentifierExpression(updateVersionColumn.Name),
+                Operator = SqlBinaryOperator.EqualTo,
+                Right = GetSqlVariableExpressionWithSpecifiedName(updateVersionColumn.Name)
+            });
+        }
+
+        ApplyEntityFilters(sqlUpdateExpression, typeof(T), true);
         var cacheResult = new DbQueryResult
         {
             ExecuteSqlExpression = sqlUpdateExpression,
             DynamicParameters = new DynamicParameters(updateEntity)
         };
+        MergeVisitorParameters(cacheResult.DynamicParameters);
         return cacheResult;
     }
 
@@ -3389,6 +3846,10 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         var dp = new DynamicParameters();
         dp.Add("id", id);
         cacheResult = cacheResult.Clone();
+        //deep clone the sql: DbQueryResult.Clone shares the expression, filters must not leak into the cached template
+        cacheResult.ExecuteSqlExpression = cacheResult.ExecuteSqlExpression.InternalClone();
+        ApplyEntityFilters(cacheResult.ExecuteSqlExpression, typeof(T), true);
+        MergeVisitorParameters(dp);
         cacheResult.DynamicParameters = dp;
         return cacheResult;
     }
@@ -3440,6 +3901,13 @@ public class NewDbExpressionVisitor : ExpressionVisitor
             return r;
         });
 
+        cacheResult = cacheResult.Clone();
+        //deep clone the sql: DbQueryResult.Clone shares the expression, filters must not leak into the cached template
+        cacheResult.ExecuteSqlExpression = cacheResult.ExecuteSqlExpression.InternalClone();
+        ApplyEntityFilters(cacheResult.ExecuteSqlExpression, typeof(T), true);
+        var getAllParameters = new DynamicParameters();
+        MergeVisitorParameters(getAllParameters);
+        cacheResult.DynamicParameters = getAllParameters;
         return cacheResult;
     }
 
@@ -3473,12 +3941,53 @@ public class NewDbExpressionVisitor : ExpressionVisitor
         });
 
         sqlExpressionKeyColumnDic.TryGetValue(key, out var keyColumns);
+        sqlDeleteExpression = sqlDeleteExpression.Clone();
+        var deleteSoftDeleteProperty = databaseUnit.GetSoftDeleteProperty(typeof(T));
+        if (deleteSoftDeleteProperty != null)
+        {
+            //soft delete: UPDATE ... SET IsDeleted = true WHERE keys
+            var softDeleteTable = this.GetTableInfo(typeof(T));
+            var softDeleteTableExpression = new SqlTableExpression()
+            {
+                Name = GetSqlIdentifierExpression(softDeleteTable.Name)
+            };
+            if (softDeleteTable.Schema.HasText())
+            {
+                softDeleteTableExpression.Schema = GetSqlIdentifierExpression(softDeleteTable.Schema);
+            }
+
+            var isDeletedColumn = softDeleteTable.Columns.FirstOrDefault(x => x.PropertyName == deleteSoftDeleteProperty.Name);
+            var softDeleteUpdateExpression = new SqlUpdateExpression()
+            {
+                DbType = dbType,
+                Table = softDeleteTableExpression
+            };
+            //value-carried variable: the entity still holds IsDeleted = false and must not be mutated
+            softDeleteUpdateExpression.Items.Add(new SqlBinaryExpression()
+            {
+                Left = GetSqlIdentifierExpression(isDeletedColumn.Name),
+                Operator = SqlBinaryOperator.EqualTo,
+                Right = GetSqlVariableExpressionWithValueAndDynamicName(true)
+            });
+            softDeleteUpdateExpression.Where = BuildWhereExpression(deleteEntity, keyColumns);
+            ApplyEntityFilters(softDeleteUpdateExpression, typeof(T), true);
+            var softDeleteResult = new DbQueryResult
+            {
+                ExecuteSqlExpression = softDeleteUpdateExpression,
+                DynamicParameters = new DynamicParameters(deleteEntity)
+            };
+            MergeVisitorParameters(softDeleteResult.DynamicParameters);
+            return softDeleteResult;
+        }
+
         sqlDeleteExpression.Where = BuildWhereExpression(deleteEntity, keyColumns);
+        ApplyEntityFilters(sqlDeleteExpression, typeof(T), true);
         var cacheResult = new DbQueryResult
         {
             ExecuteSqlExpression = sqlDeleteExpression,
             DynamicParameters = new DynamicParameters(deleteEntity)
         };
+        MergeVisitorParameters(cacheResult.DynamicParameters);
         return cacheResult;
     }
 }

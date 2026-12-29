@@ -57,6 +57,167 @@ namespace SummerBoot.Repository
         /// <summary>
         /// Êý¾Ý¿âº¯ÊýÓ³Éä
         /// </summary>
+        /// <summary>
+        /// ???????(???/??????):???????????????where???
+        /// </summary>
+        private readonly List<GlobalFilterItem> globalFilters = new List<GlobalFilterItem>();
+
+        public void AddGlobalFilter<TEntity>(System.Linq.Expressions.Expression<Func<TEntity, bool>> filter)
+        {
+            globalFilters.Add(new GlobalFilterItem(typeof(TEntity), filter));
+        }
+
+        public List<GlobalFilterItem> GetGlobalFilters(Type entityType)
+        {
+            return globalFilters.FindAll(x => x.EntityType == entityType);
+        }
+        private readonly ConcurrentDictionary<Type, PropertyInfo> softDeletePropertyMap =
+            new ConcurrentDictionary<Type, PropertyInfo>();
+
+        private readonly ConcurrentDictionary<Type, PropertyInfo> concurrencyPropertyMap =
+            new ConcurrentDictionary<Type, PropertyInfo>();
+
+        /// <summary>
+        /// Register the soft-delete flag property of an entity (fluent alternative to ISoftDelete),
+        /// e.g. EnableSoftDelete<Order>(x => x.DeletedFlag)
+        /// </summary>
+        public void EnableSoftDelete<TEntity>(System.Linq.Expressions.Expression<Func<TEntity, bool>> deletedProperty)
+        {
+            softDeletePropertyMap[typeof(TEntity)] = ExtractProperty(deletedProperty);
+        }
+
+        /// <summary>
+        /// Register the optimistic-lock version property of an entity (fluent alternative to the
+        /// ConcurrencyCheck attribute), e.g. EnableConcurrencyCheck<Order>(x => x.Version)
+        /// </summary>
+        public void EnableConcurrencyCheck<TEntity>(System.Linq.Expressions.Expression<Func<TEntity, object>> versionProperty)
+        {
+            concurrencyPropertyMap[typeof(TEntity)] = ExtractProperty(versionProperty);
+        }
+
+        private static PropertyInfo ExtractProperty(System.Linq.Expressions.LambdaExpression selector)
+        {
+            var body = selector.Body;
+            if (body is System.Linq.Expressions.UnaryExpression unaryExpression &&
+                (unaryExpression.NodeType == System.Linq.Expressions.ExpressionType.Convert ||
+                 unaryExpression.NodeType == System.Linq.Expressions.ExpressionType.ConvertChecked))
+            {
+                body = unaryExpression.Operand;
+            }
+
+            if (body is System.Linq.Expressions.MemberExpression memberExpression &&
+                memberExpression.Member is PropertyInfo propertyInfo)
+            {
+                return propertyInfo;
+            }
+
+            throw new NotSupportedException("the lambda must be a property selector, e.g. x => x.Version");
+        }
+
+        /// <summary>
+        /// Resolve the soft-delete flag property: fluent registration first, then the ISoftDelete interface.
+        /// Returns null when the entity has no soft-delete semantics.
+        /// </summary>
+        public PropertyInfo GetSoftDeleteProperty(Type entityType)
+        {
+            if (softDeletePropertyMap.TryGetValue(entityType, out var registered))
+            {
+                return registered;
+            }
+
+            return typeof(ISoftDelete).IsAssignableFrom(entityType) ? entityType.GetProperty("IsDeleted") : null;
+        }
+
+        /// <summary>
+        /// Resolve the optimistic-lock version property: fluent registration first, then the ConcurrencyCheck attribute.
+        /// Returns null when the entity has no optimistic-lock semantics.
+        /// </summary>
+        public PropertyInfo GetConcurrencyProperty(Type entityType)
+        {
+            if (concurrencyPropertyMap.TryGetValue(entityType, out var registered))
+            {
+                return registered;
+            }
+
+            return ConcurrencyCheckCache.GetVersionProperty(entityType);
+        }
+        /// <summary>
+        /// Batch-register soft delete by property-name convention: every concrete class in the assembly
+        /// exposing a public bool property with that name gets soft-delete semantics on that property.
+        /// Optional typeFilter narrows the scan. Explicit EnableSoftDelete&lt;T&gt; registrations win.
+        /// </summary>
+        public void EnableSoftDelete(Assembly assembly, string deletedPropertyName, Func<Type, bool> typeFilter = null)
+        {
+            foreach (var type in GetLoadableTypes(assembly))
+            {
+                if (type.IsAbstract || type.IsInterface || type.IsGenericType)
+                {
+                    continue;
+                }
+
+                if (typeFilter != null && !typeFilter(type))
+                {
+                    continue;
+                }
+
+                var property = type.GetProperty(deletedPropertyName, BindingFlags.Public | BindingFlags.Instance);
+                if (property != null && property.PropertyType == typeof(bool))
+                {
+                    softDeletePropertyMap.TryAdd(type, property);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Batch-register optimistic lock by property-name convention: every concrete class in the assembly
+        /// exposing a public numeric property with that name gets concurrency semantics on that property.
+        /// Optional typeFilter narrows the scan. Explicit EnableConcurrencyCheck&lt;T&gt; registrations win.
+        /// </summary>
+        public void EnableConcurrencyCheck(Assembly assembly, string versionPropertyName, Func<Type, bool> typeFilter = null)
+        {
+            foreach (var type in GetLoadableTypes(assembly))
+            {
+                if (type.IsAbstract || type.IsInterface || type.IsGenericType)
+                {
+                    continue;
+                }
+
+                if (typeFilter != null && !typeFilter(type))
+                {
+                    continue;
+                }
+
+                var property = type.GetProperty(versionPropertyName, BindingFlags.Public | BindingFlags.Instance);
+                if (property != null && IsNumericVersionType(property.PropertyType))
+                {
+                    concurrencyPropertyMap.TryAdd(type, property);
+                }
+            }
+        }
+
+        private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
+        {
+            try
+            {
+                return assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException ex)
+            {
+                return ex.Types.Where(x => x != null);
+            }
+        }
+
+        private static bool IsNumericVersionType(Type type)
+        {
+            var targetType = Nullable.GetUnderlyingType(type) ?? type;
+            return targetType == typeof(byte) || targetType == typeof(sbyte) ||
+                   targetType == typeof(short) || targetType == typeof(ushort) ||
+                   targetType == typeof(int) || targetType == typeof(uint) ||
+                   targetType == typeof(long) || targetType == typeof(ulong) ||
+                   targetType == typeof(decimal) || targetType == typeof(double) ||
+                   targetType == typeof(float);
+        }
+
         public Dictionary<MethodInfo, Func<FunctionCallInfo, SqlExpression>> SqlFunctionMappings { get; set; } =
             new Dictionary<MethodInfo, Func<FunctionCallInfo, SqlExpression>>();
         /// <summary>
@@ -648,4 +809,17 @@ namespace SummerBoot.Repository
     }
 
 
+}
+
+public class GlobalFilterItem
+{
+    public GlobalFilterItem(Type entityType, System.Linq.Expressions.LambdaExpression filter)
+    {
+        EntityType = entityType;
+        Filter = filter;
+    }
+
+    public Type EntityType { get; }
+
+    public System.Linq.Expressions.LambdaExpression Filter { get; }
 }

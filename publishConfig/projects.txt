@@ -1,0 +1,10 @@
+# 要发布的项目清单（相对仓库根目录的 csproj 路径，publish.sh / publish.ps1 共用此文件）
+# 以 # 开头的行为注释，空行忽略
+# 发布顺序：核心包在前，数据库提供者在后
+
+SummerBoot/SummerBoot.csproj
+SummerBoot.MySql/SummerBoot.Mysql.csproj
+SummerBoot.Sqlserver/SummerBoot.SqlServer.csproj
+SummerBoot.Sqlite/SummerBoot.Sqlite.csproj
+SummerBoot.Pgsql/SummerBoot.Pgsql.csproj
+SummerBoot.Oracle/SummerBoot.Oracle.csproj

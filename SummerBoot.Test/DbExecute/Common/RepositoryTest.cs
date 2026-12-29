@@ -4250,5 +4250,521 @@ namespace SummerBoot.Test.DbExecute.Common
             Assert.Equal(1, r1[0].d);
             Assert.Equal(2, r1[0].e);
         }
+
+        /// <summary>
+        /// 表达式能力：?? 空合并（COALESCE）
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaExprCoalesceAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var nullableTableRepository = serviceProvider.GetService<INullableTableRepository>();
+
+            var rowNull = new NullableTable() { String2 = null, Int2 = null };
+            var rowValue = new NullableTable() { String2 = GetRandomName(), Int2 = 10 };
+            await nullableTableRepository.InsertAsync(rowNull);
+            await nullableTableRepository.InsertAsync(rowValue);
+
+            //?? 用在where条件里
+            var hit = await nullableTableRepository
+                .Where(x => x.Id == rowNull.Id || x.Id == rowValue.Id)
+                .Where(x => (x.Int2 ?? 0) > 5)
+                .ToListAsync();
+            Assert.Single(hit);
+            Assert.Equal(rowValue.Id, hit[0].Id);
+
+            //?? 用在投影里
+            var projections = await nullableTableRepository
+                .Where(x => x.Id == rowNull.Id || x.Id == rowValue.Id)
+                .OrderBy(x => x.Id)
+                .Select(x => x.String2 ?? "none")
+                .ToListAsync();
+            Assert.Equal(2, projections.Count);
+            Assert.Equal("none", projections[0]);
+            Assert.Equal(rowValue.String2, projections[1]);
+        }
+
+        /// <summary>
+        /// 表达式能力：三元表达式（CASE WHEN），含 HasValue / == null 判断
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaExprConditionalAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var nullableTableRepository = serviceProvider.GetService<INullableTableRepository>();
+            var name = GetRandomName();
+
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>()
+            {
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 1 },
+                new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 2 },
+            });
+
+            //三元投影
+            var mapped = await orderHeaderRepository.Where(x => x.OrderNo == name)
+                .OrderBy(x => x.State)
+                .Select(x => x.State > 2 ? 100 : 200)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 200, 100 }, mapped);
+
+            //可空字段：HasValue 判断 + Value 取值
+            var rowNull = new NullableTable() { Int2 = null };
+            var rowValue = new NullableTable() { Int2 = 10 };
+            await nullableTableRepository.InsertAsync(rowNull);
+            await nullableTableRepository.InsertAsync(rowValue);
+            var nullMapped = await nullableTableRepository
+                .Where(x => x.Id == rowNull.Id || x.Id == rowValue.Id)
+                .OrderBy(x => x.Id)
+                .Select(x => x.Int2.HasValue ? x.Int2.Value : -1)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { -1, 10 }, nullMapped);
+
+            //字符串 == null 判断
+            var strMapped = await nullableTableRepository
+                .Where(x => x.Id == rowNull.Id || x.Id == rowValue.Id)
+                .OrderBy(x => x.Id)
+                .Select(x => x.String2 == null ? "none" : x.String2)
+                .ToListAsync();
+            Assert.Equal("none", strMapped[0]);
+        }
+
+        /// <summary>
+        /// 表达式能力：子查询——Any/All/Exists、IN(子查询)、NOT IN
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestLambdaSubQueryAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var orderHeaderRepository = serviceProvider.GetService<IOrderHeaderRepository>();
+            var orderDetailRepository = serviceProvider.GetService<IOrderDetailRepository>();
+            var name = GetRandomName();
+
+            //h1有2个明细(1,2)、h2无明细、h3有1个明细(数量0)
+            var h1 = new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 1, CustomerId = 1 };
+            var h2 = new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 2, CustomerId = 2 };
+            var h3 = new OrderHeader() { CreateTime = DateTime.Now, OrderNo = name, State = 3, CustomerId = 3 };
+            await orderHeaderRepository.InsertAsync(new List<OrderHeader>() { h1, h2, h3 });
+            await orderDetailRepository.InsertAsync(new List<OrderDetail>()
+            {
+                new OrderDetail() { OrderHeaderId = h1.Id, ProductName = "A", Quantity = 1, State = 1 },
+                new OrderDetail() { OrderHeaderId = h1.Id, ProductName = "B", Quantity = 2, State = 1 },
+                new OrderDetail() { OrderHeaderId = h3.Id, ProductName = "C", Quantity = 0, State = 1 },
+            });
+
+            //IN(子查询)：存在明细的订单 → h1、h3
+            var hasDetail = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .Where(x => orderDetailRepository.Select(d => d.OrderHeaderId).Contains(x.Id))
+                .OrderBy(x => x.State)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 1, 3 }, hasDetail.Select(x => x.State).ToList());
+
+            //NOT IN：没有明细的订单 → h2
+            var noDetail = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .Where(x => !orderDetailRepository.Select(d => d.OrderHeaderId).Contains(x.Id))
+                .ToListAsync();
+            Assert.Single(noDetail);
+            Assert.Equal(h2.Id, noDetail[0].Id);
+
+            //EXISTS(带谓词)：存在数量>1明细的订单 → h1
+            var anyBig = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .Where(x => orderDetailRepository.Where(d => d.OrderHeaderId == x.Id).Any(d => d.Quantity > 1))
+                .ToListAsync();
+            Assert.Single(anyBig);
+            Assert.Equal(h1.Id, anyBig[0].Id);
+
+            //EXISTS(无谓词)：有任意明细 → h1、h3
+            var anyDetail = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .Where(x => orderDetailRepository.Where(d => d.OrderHeaderId == x.Id).Any())
+                .OrderBy(x => x.State)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 1, 3 }, anyDetail.Select(x => x.State).ToList());
+
+            //全称量词：所有明细数量>0 → h1、h2（h2无明细，空集上All为真）
+            var allPositive = await orderHeaderRepository
+                .Where(x => x.OrderNo == name)
+                .Where(x => orderDetailRepository.Where(d => d.OrderHeaderId == x.Id).All(d => d.Quantity > 0))
+                .OrderBy(x => x.State)
+                .ToListAsync();
+            Assert.Equal(new List<int>() { 1, 2 }, allPositive.Select(x => x.State).ToList());
+        }
+
+        private void InitGovernanceTable()
+        {
+            var dbGenerator = serviceProvider.GetService<IDbGenerator1>();
+            var sqls = dbGenerator.GenerateSql(new List<Type>() { typeof(GovernanceTable) });
+            foreach (var sql in sqls)
+            {
+                dbGenerator.ExecuteGenerateSql(sql);
+            }
+        }
+
+        /// <summary>
+        /// 数据治理：软删除——Delete打IsDeleted标而非物理删，查询自动过滤，裸视角可见物理行
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGovernanceSoftDeleteAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            InitGovernanceTable();
+            var repository = serviceProvider.GetService<IGovernanceTableRepository>();
+            var rawRepository = serviceProvider.GetService<IGovernanceTableRawRepository>();
+            var name = GetRandomName();
+
+            var h1 = new GovernanceTable() { Name = name, TenantId = 1, Version = 0 };
+            var h2 = new GovernanceTable() { Name = name, TenantId = 1, Version = 0 };
+            var h3 = new GovernanceTable() { Name = name, TenantId = 1, Version = 0 };
+            await repository.InsertAsync(new List<GovernanceTable>() { h1, h2, h3 });
+
+            //实体删除：软删除打标
+            var deleted = await repository.DeleteAsync(h2);
+            Assert.Equal(1, deleted);
+
+            //链式查询自动过滤软删除行
+            var visible = await repository.Where(x => x.Name == name).OrderBy(x => x.Id).ToListAsync();
+            Assert.Equal(2, visible.Count);
+            Assert.Equal(h1.Id, visible[0].Id);
+            Assert.Equal(h3.Id, visible[1].Id);
+
+            //Get按id也过滤
+            var ghost = await repository.GetAsync(h2.Id);
+            Assert.Null(ghost);
+
+            //裸视角：物理行还在，只是IsDeleted=true、版本未变
+            var raw = await rawRepository.GetAsync(h2.Id);
+            Assert.NotNull(raw);
+            Assert.True(raw.IsDeleted);
+            Assert.Equal(0, raw.Version);
+
+            //重复删除：0行
+            var deletedAgain = await repository.DeleteAsync(h2);
+            Assert.Equal(0, deletedAgain);
+
+            //条件删除（链式Delete）：也是软删除
+            var deletedByPredicate = await repository.DeleteAsync(x => x.Id == h3.Id);
+            Assert.Equal(1, deletedByPredicate);
+            var rawH3 = await rawRepository.GetAsync(h3.Id);
+            Assert.NotNull(rawH3);
+            Assert.True(rawH3.IsDeleted);
+
+            //对软删除行更新：乐观锁实体下0行并抛并发异常（行已被修改/删除）
+            await Assert.ThrowsAsync<ConcurrencyException>(async () => await repository.UpdateAsync(h2));
+
+            //最终只剩h1可见
+            var final = await repository.Where(x => x.Name == name).ToListAsync();
+            Assert.Single(final);
+            Assert.Equal(h1.Id, final[0].Id);
+        }
+
+        /// <summary>
+        /// 数据治理：全局过滤器（多租户）——按注册类型自动过滤、捕获值每次翻译重新求值、只影响注册类型
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGovernanceGlobalFilterAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            InitGovernanceTable();
+            var repository = serviceProvider.GetService<IGovernanceTableRepository>();
+            var rawRepository = serviceProvider.GetService<IGovernanceTableRawRepository>();
+            var repositoryOption = serviceProvider.GetService<RepositoryOption>();
+            var databaseUnit = repositoryOption.DatabaseUnits.First().Value;
+            var name = GetRandomName();
+
+            var t1 = new GovernanceTable() { Name = name, TenantId = 1, Version = 0 };
+            var t2 = new GovernanceTable() { Name = name, TenantId = 2, Version = 0 };
+            var t3 = new GovernanceTable() { Name = name, TenantId = 3, Version = 0 };
+            await repository.InsertAsync(new List<GovernanceTable>() { t1, t2, t3 });
+
+            //注册租户过滤器（捕获局部变量）
+            var currentTenantId = 2;
+            databaseUnit.AddGlobalFilter<GovernanceTable>(x => x.TenantId == currentTenantId);
+
+            //链式查询只看到当前租户
+            var tenantRows = await repository.Where(x => x.Name == name).ToListAsync();
+            Assert.Single(tenantRows);
+            Assert.Equal(t2.Id, tenantRows[0].Id);
+
+            //Get按id同样过滤
+            Assert.Null(await repository.GetAsync(t1.Id));
+            Assert.NotNull(await repository.GetAsync(t2.Id));
+
+            //捕获值变化后重新求值（防止SQL模板缓存导致租户陈旧）
+            currentTenantId = 3;
+            var movedRows = await repository.Where(x => x.Name == name).ToListAsync();
+            Assert.Single(movedRows);
+            Assert.Equal(t3.Id, movedRows[0].Id);
+            Assert.Null(await repository.GetAsync(t2.Id));
+
+            //被过滤掉的行更新/删除不生效（更新0行抛并发异常、条件删除0行）
+            await Assert.ThrowsAsync<ConcurrencyException>(async () => await repository.UpdateAsync(t1));
+            var deleted = await repository.DeleteAsync(x => x.Id == t1.Id);
+            Assert.Equal(0, deleted);
+
+            //过滤器只作用于注册类型：裸视角仍看到全部3行
+            var rawRows = await rawRepository.Where(x => x.Name == name).ToListAsync();
+            Assert.Equal(3, rawRows.Count);
+        }
+
+        /// <summary>
+        /// 数据治理：乐观锁——Update自动版本+1，携带旧版本更新0行并抛ConcurrencyException
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGovernanceConcurrencyAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            InitGovernanceTable();
+            var repository = serviceProvider.GetService<IGovernanceTableRepository>();
+            var rawRepository = serviceProvider.GetService<IGovernanceTableRawRepository>();
+            var name = GetRandomName();
+
+            var entity = new GovernanceTable() { Name = name, TenantId = 1, Version = 0 };
+            await repository.InsertAsync(entity);
+
+            //正常更新：版本+1
+            var read = await repository.GetAsync(entity.Id);
+            Assert.NotNull(read);
+            Assert.Equal(0, read.Version);
+            read.Name = name + "-u1";
+            var updated = await repository.UpdateAsync(read);
+            Assert.Equal(1, updated);
+
+            var afterFirst = await rawRepository.GetAsync(entity.Id);
+            Assert.Equal(1, afterFirst.Version);
+            Assert.Equal(name + "-u1", afterFirst.Name);
+
+            //携带旧版本（0）更新：并发冲突
+            var stale = new GovernanceTable()
+            {
+                Id = entity.Id,
+                Name = name + "-stale",
+                TenantId = 1,
+                IsDeleted = false,
+                Version = 0
+            };
+            await Assert.ThrowsAsync<ConcurrencyException>(async () => await repository.UpdateAsync(stale));
+
+            //冲突后数据不变
+            var unchanged = await rawRepository.GetAsync(entity.Id);
+            Assert.Equal(1, unchanged.Version);
+            Assert.Equal(name + "-u1", unchanged.Name);
+
+            //携带新版本（1）更新：成功并再+1
+            stale.Version = 1;
+            var updatedAgain = await repository.UpdateAsync(stale);
+            Assert.Equal(1, updatedAgain);
+            var afterSecond = await rawRepository.GetAsync(entity.Id);
+            Assert.Equal(2, afterSecond.Version);
+            Assert.Equal(name + "-stale", afterSecond.Name);
+        }
+
+        private void InitGovernanceFluentTable()
+        {
+            var dbGenerator = serviceProvider.GetService<IDbGenerator1>();
+            var sqls = dbGenerator.GenerateSql(new List<Type>() { typeof(GovernanceFluentTable) });
+            foreach (var sql in sqls)
+            {
+                dbGenerator.ExecuteGenerateSql(sql);
+            }
+        }
+
+        /// <summary>
+        /// 数据治理：fluent 注册软删除——EnableSoftDelete 指定自定义标记属性（DeletedFlag），
+        /// 不实现 ISoftDelete 的实体同样获得软删除语义，未注册类型不受影响
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGovernanceFluentSoftDeleteAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            InitGovernanceFluentTable();
+            var repository = serviceProvider.GetService<IGovernanceFluentTableRepository>();
+            var rawRepository = serviceProvider.GetService<IGovernanceFluentTableRawRepository>();
+            var repositoryOption = serviceProvider.GetService<RepositoryOption>();
+            var databaseUnit = repositoryOption.DatabaseUnits.First().Value;
+            //fluent 注册：软删除标记属性为 DeletedFlag（非 IsDeleted，验证选择器通用性）
+            databaseUnit.EnableSoftDelete<GovernanceFluentTable>(x => x.DeletedFlag);
+            var name = GetRandomName();
+
+            var h1 = new GovernanceFluentTable() { Name = name, Version = 0 };
+            var h2 = new GovernanceFluentTable() { Name = name, Version = 0 };
+            await repository.InsertAsync(new List<GovernanceFluentTable>() { h1, h2 });
+
+            //实体删除：软删除打标
+            var deleted = await repository.DeleteAsync(h2);
+            Assert.Equal(1, deleted);
+
+            //自动过滤 + Get过滤
+            var visible = await repository.Where(x => x.Name == name).ToListAsync();
+            Assert.Single(visible);
+            Assert.Equal(h1.Id, visible[0].Id);
+            Assert.Null(await repository.GetAsync(h2.Id));
+
+            //裸视角：物理行还在，DeletedFlag=true
+            var raw = await rawRepository.GetAsync(h2.Id);
+            Assert.NotNull(raw);
+            Assert.True(raw.DeletedFlag);
+
+            //重复删除0行；条件删除（链式Delete）同样软删除
+            Assert.Equal(0, await repository.DeleteAsync(h2));
+            Assert.Equal(1, await repository.DeleteAsync(x => x.Id == h1.Id));
+            var rawH1 = await rawRepository.GetAsync(h1.Id);
+            Assert.NotNull(rawH1);
+            Assert.True(rawH1.DeletedFlag);
+            Assert.Empty(await repository.Where(x => x.Name == name).ToListAsync());
+        }
+
+        /// <summary>
+        /// 数据治理：fluent 注册乐观锁——EnableConcurrencyCheck 指定版本属性，
+        /// 版本自动+1、携带旧版本更新抛 ConcurrencyException
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGovernanceFluentConcurrencyAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            InitGovernanceFluentTable();
+            var repository = serviceProvider.GetService<IGovernanceFluentTableRepository>();
+            var rawRepository = serviceProvider.GetService<IGovernanceFluentTableRawRepository>();
+            var repositoryOption = serviceProvider.GetService<RepositoryOption>();
+            var databaseUnit = repositoryOption.DatabaseUnits.First().Value;
+            databaseUnit.EnableConcurrencyCheck<GovernanceFluentTable>(x => x.Version);
+            var name = GetRandomName();
+
+            var entity = new GovernanceFluentTable() { Name = name, Version = 0 };
+            await repository.InsertAsync(entity);
+
+            //正常更新：版本+1
+            var read = await repository.GetAsync(entity.Id);
+            Assert.Equal(0, read.Version);
+            read.Name = name + "-u1";
+            Assert.Equal(1, await repository.UpdateAsync(read));
+            var afterFirst = await rawRepository.GetAsync(entity.Id);
+            Assert.Equal(1, afterFirst.Version);
+
+            //携带旧版本更新：并发冲突
+            var stale = new GovernanceFluentTable()
+            {
+                Id = entity.Id,
+                Name = name + "-stale",
+                DeletedFlag = false,
+                Version = 0
+            };
+            await Assert.ThrowsAsync<ConcurrencyException>(async () => await repository.UpdateAsync(stale));
+            var unchanged = await rawRepository.GetAsync(entity.Id);
+            Assert.Equal(1, unchanged.Version);
+
+            //携带新版本更新：成功并再+1
+            stale.Version = 1;
+            Assert.Equal(1, await repository.UpdateAsync(stale));
+            var afterSecond = await rawRepository.GetAsync(entity.Id);
+            Assert.Equal(2, afterSecond.Version);
+            Assert.Equal(name + "-stale", afterSecond.Name);
+        }
+
+        /// <summary>
+        /// 数据治理：批量注册——按属性名约定扫描程序集一次注册全部实体，
+        /// 类型过滤器可排除不需要的类型（如裸视角实体），显式单类型注册优先
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestGovernanceBatchRegistrationAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            InitGovernanceFluentTable();
+            var repository = serviceProvider.GetService<IGovernanceFluentTableRepository>();
+            var rawRepository = serviceProvider.GetService<IGovernanceFluentTableRawRepository>();
+            var repositoryOption = serviceProvider.GetService<RepositoryOption>();
+            var databaseUnit = repositoryOption.DatabaseUnits.First().Value;
+
+            //批量注册：扫描测试程序集，属性名约定 + 过滤器排除裸视角实体（名字以Raw结尾）
+            var assembly = typeof(GovernanceFluentTable).Assembly;
+            Func<Type, bool> typeFilter = t => !t.Name.EndsWith("Raw");
+            databaseUnit.EnableSoftDelete(assembly, "DeletedFlag", typeFilter);
+            databaseUnit.EnableConcurrencyCheck(assembly, "Version", typeFilter);
+            var name = GetRandomName();
+
+            var h1 = new GovernanceFluentTable() { Name = name, Version = 0 };
+            var h2 = new GovernanceFluentTable() { Name = name, Version = 0 };
+            await repository.InsertAsync(new List<GovernanceFluentTable>() { h1, h2 });
+
+            //软删除语义（批量注册生效）
+            Assert.Equal(1, await repository.DeleteAsync(h2));
+            var visible = await repository.Where(x => x.Name == name).ToListAsync();
+            Assert.Single(visible);
+            Assert.Equal(h1.Id, visible[0].Id);
+            Assert.Null(await repository.GetAsync(h2.Id));
+
+            //过滤器排除的类型不受影响：裸视角能看到全部2行，删除只打标
+            var rawRows = await rawRepository.Where(x => x.Name == name).ToListAsync();
+            Assert.Equal(2, rawRows.Count);
+            var rawH2 = await rawRepository.GetAsync(h2.Id);
+            Assert.True(rawH2.DeletedFlag);
+
+            //乐观锁语义（批量注册生效）
+            var read = await repository.GetAsync(h1.Id);
+            read.Name = name + "-u1";
+            Assert.Equal(1, await repository.UpdateAsync(read));
+            var afterFirst = await rawRepository.GetAsync(h1.Id);
+            Assert.Equal(1, afterFirst.Version);
+
+            var stale = new GovernanceFluentTable()
+            {
+                Id = h1.Id,
+                Name = name + "-stale",
+                DeletedFlag = false,
+                Version = 0
+            };
+            await Assert.ThrowsAsync<ConcurrencyException>(async () => await repository.UpdateAsync(stale));
+            stale.Version = 1;
+            Assert.Equal(1, await repository.UpdateAsync(stale));
+            var afterSecond = await rawRepository.GetAsync(h1.Id);
+            Assert.Equal(2, afterSecond.Version);
+        }
     }
 }

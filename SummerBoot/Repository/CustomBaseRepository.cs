@@ -3,7 +3,9 @@ using SummerBoot.Repository.Core;
 using SummerBoot.Repository.ExpressionParser;
 using SummerBoot.Repository.ExpressionParser.Parser;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using System.Data;
 using System.Linq;
 using System.Linq.Expressions;
@@ -42,11 +44,10 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
 
     protected bool IsMySql => this.dbType == DbType.MySql;
     protected bool IsSqlite => this.dbType == DbType.Sqlite;
-
     protected void Init(DatabaseUnit databaseUnit)
     {
         Provider = new RepositoryProvider(databaseUnit, this);
-        //◊Ó∫Û“ª∏ˆ±Ì¥Ô ΩΩ´ «µ⁄“ª∏ˆIQueryable∂‘œÛµƒ“˝”√°£ 
+        //ÊúÄÂêé‰∏Ä‰∏™Ë°®ËææÂºèÂ∞ÜÊòØÁ¨¨‰∏Ä‰∏™IQueryableÂØπË±°ÁöÑÂºïÁî®„ÄÇ 
         Expression = Expression.Constant(this);
         var databaseType = databaseUnit.DatabaseType;
         this.databaseUnit = databaseUnit;
@@ -130,6 +131,15 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
             CloseDb();
         }
     }
+    /// <summary>
+    /// Âà§Êñ≠ÊòØÂê¶ÊúâÂπ∂ÂèëÂàó
+    /// </summary>
+    private bool HasConcurrencyCheckColumn()
+    {
+        //instance method now: fluent registrations live on the database unit
+        return databaseUnit.GetConcurrencyProperty(typeof(T)) != null;
+    }
+
     protected DbQueryResult InternalUpdate(T updateEntity)
     {
         var result = new NewDbExpressionVisitor(databaseUnit).Update(updateEntity);
@@ -147,7 +157,12 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         try
         {
             OpenDb();
-            var result = dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+            var result = dbConnection.Execute(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+            if (result == 0 && HasConcurrencyCheckColumn())
+            {
+                throw new ConcurrencyException("optimistic concurrency check failed: the row was modified or deleted by another transaction");
+            }
+
             return result;
         }
         finally
@@ -250,7 +265,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         try
         {
             OpenDb();
-    
+
             if (databaseType == DatabaseType.Oracle)
             {
                 var dynamicParameters = internalResult.DynamicParameters;
@@ -258,11 +273,11 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                 {
                     dynamicParameters.Add(internalResult.IdName, 0, dbType: System.Data.DbType.Int32, direction: ParameterDirection.Output);
                 }
-    
+
                 var sql = internalResult.Sql;
-    
+
                 dbConnection.Execute(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-    
+
                 if (internalResult.IdKeyPropertyInfo != null)
                 {
                     var id = dynamicParameters.Get<int>(internalResult.IdName);
@@ -310,7 +325,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                                     Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
                                 dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
                             }
-    
+
                         }
                     }
                 }
@@ -327,10 +342,10 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                 {
                     var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
                     var dynamicParameters = new DynamicParameters(t);
-    
+
                     using var multiResult = dbConnection.QueryMultiple(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
                     var id = multiResult.Read<int>().FirstOrDefault();
-    
+
                     if (id != null)
                     {
                         internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
@@ -341,7 +356,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                     dbConnection.Execute(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
                 }
             }
-    
+
             return t;
         }
         finally
@@ -456,7 +471,12 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         try
         {
             OpenDb();
-            var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
+            var result = await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, internalResult.DynamicParameters, transaction: dbTransaction);
+            if (result == 0 && HasConcurrencyCheckColumn())
+            {
+                throw new ConcurrencyException("optimistic concurrency check failed: the row was modified or deleted by another transaction");
+            }
+
             return result;
         }
         finally
@@ -559,7 +579,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         try
         {
             OpenDb();
-    
+
             if (databaseType == DatabaseType.Oracle)
             {
                 var dynamicParameters = internalResult.DynamicParameters;
@@ -567,11 +587,11 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                 {
                     dynamicParameters.Add(internalResult.IdName, 0, dbType: System.Data.DbType.Int32, direction: ParameterDirection.Output);
                 }
-    
+
                 var sql = internalResult.Sql;
-    
+
                 await dbConnection.ExecuteAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
-    
+
                 if (internalResult.IdKeyPropertyInfo != null)
                 {
                     var id = dynamicParameters.Get<int>(internalResult.IdName);
@@ -619,7 +639,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                                     Convert.ToInt32(dynamicParametersGetParamInfo.Value.Value);
                                 dynamicParametersGetParamInfo.Value.ValueType = typeof(int);
                             }
-    
+
                         }
                     }
                 }
@@ -636,10 +656,10 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                 {
                     var sql = internalResult.Sql + ";" + internalResult.LastInsertIdSql;
                     var dynamicParameters = new DynamicParameters(t);
-    
+
                     using var multiResult = await dbConnection.QueryMultipleAsync(databaseUnit, sql, dynamicParameters, transaction: dbTransaction);
                     var id = multiResult.Read<int>().FirstOrDefault();
-    
+
                     if (id != null)
                     {
                         internalResult.IdKeyPropertyInfo.SetValue(t, Convert.ChangeType(id, internalResult.IdKeyPropertyInfo.PropertyType));
@@ -650,7 +670,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                     await dbConnection.ExecuteAsync(databaseUnit, internalResult.Sql, t, transaction: dbTransaction);
                 }
             }
-    
+
             return t;
         }
         finally
@@ -723,7 +743,7 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
                 OpenDb();
                 await databaseSpecificProvider.FastBatchInsertAsync(list);
             }
-    
+
         }
         finally
         {
