@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <MySdk>net6.0;net8.0;net10.0</MySdk>
+    <MySdk>net8.0;net10.0</MySdk>
     <DefineConstants>$(DefineConstants);MY_GLOBAL_DEFINE</DefineConstants>
     <LatesVersion>3.0.1</LatesVersion>
   </PropertyGroup>

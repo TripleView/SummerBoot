@@ -1,4 +1,3 @@
-using MySql.Data.MySqlClient;
 using SummerBoot.Core;
 using SummerBoot.Repository;
 using SummerBoot.Repository.Core;
@@ -13,6 +12,7 @@ using System.Linq.Expressions;
 using System.Reflection.Emit;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using MySqlConnector;
 using Xunit;
 using Xunit.Priority;
 using BindingFlags = System.Reflection.BindingFlags;

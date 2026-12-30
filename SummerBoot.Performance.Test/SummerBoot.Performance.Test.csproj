@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net6.0</TargetFramework>
+	  <TargetFrameworks>$(MySdk)</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -13,6 +13,8 @@
     <!--<PackageReference Include="FreeSql.Provider.MySql" Version="3.2.695" />-->
     <PackageReference Include="FreeSql.Provider.MySqlConnector" Version="3.2.695" />
     <PackageReference Include="MySqlConnector" Version="2.1.10" />
+    <PackageReference Include="System.Data.SqlClient" Version="4.9.1" />
+    <PackageReference Include="System.Text.RegularExpressions" Version="4.3.1" />
   </ItemGroup>
 
   <ItemGroup>

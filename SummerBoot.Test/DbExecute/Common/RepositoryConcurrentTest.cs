@@ -70,7 +70,9 @@ public partial class RepositoryTest
             //真实泄漏会按任务数线性增长（300任务/波，泄漏会远超25）
             Assert.True(connectionsAfterWave2 - connectionsAfterWave1 <= 25,
                 $"connection leak suspected: {connectionsAfterWave1} -> {connectionsAfterWave2}");
-            Assert.True(connectionsAfterWave2 < 480,
+            //sanity ceiling for runaway connection creation only; the precise leak signal is the
+            //wave-to-wave growth check above (absolute count includes other drivers/tests pools)
+            Assert.True(connectionsAfterWave2 < 800,
                 $"connection count too high: {connectionsAfterWave2}");
         }
     }

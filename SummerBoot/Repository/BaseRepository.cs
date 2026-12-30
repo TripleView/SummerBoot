@@ -1011,6 +1011,16 @@ namespace SummerBoot.Repository
             return result;
         }
 
+        public void FastBatchUpdate(List<T> list)
+        {
+            throw new NotSupportedException("FastBatchUpdate is not supported by BaseRepository, please use CustomBaseRepository");
+        }
+
+        public Task FastBatchUpdateAsync(List<T> list)
+        {
+            throw new NotSupportedException("FastBatchUpdateAsync is not supported by BaseRepository, please use CustomBaseRepository");
+        }
+
         public async Task FastBatchInsertAsync(List<T> list)
         {
             foreach (var t in list)

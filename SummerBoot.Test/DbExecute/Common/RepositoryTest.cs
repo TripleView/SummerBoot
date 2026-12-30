@@ -4766,5 +4766,100 @@ namespace SummerBoot.Test.DbExecute.Common
             var afterSecond = await rawRepository.GetAsync(h1.Id);
             Assert.Equal(2, afterSecond.Version);
         }
+
+        /// <summary>
+        /// 快速批量更新：按主键批量更新非键列（不走乐观锁版本语义），类型覆盖Guid/枚举/可空列，空列表为no-op
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public async Task TestFastBatchUpdateAsync(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var nullableTableRepository = serviceProvider.GetService<INullableTableRepository>();
+            var name = GetRandomName();
+
+            //3行覆盖可空/枚举/Guid/小数等类型（普通插入回填id，快速插入不回填）
+            var list = new List<NullableTable>()
+            {
+                new NullableTable() { String2 = name + "1", Int2 = 1, Bool2 = true, Guid2 = Guid.NewGuid(), Enum2 = SummerBoot.Test.Model.Enum2.x },
+                new NullableTable() { String2 = name + "2", Int2 = 2, Decimal2 = 2.5m, DateTime2 = DateTime.Now },
+                new NullableTable() { String2 = name + "3", Int2 = 3 },
+            };
+            await nullableTableRepository.InsertAsync(list);
+
+            //批量更新：只改String2/Int2，其余列原样写回
+            foreach (var item in list)
+            {
+                item.String2 = item.String2 + "-updated";
+                item.Int2 = item.Int2 + 100;
+            }
+            await nullableTableRepository.FastBatchUpdateAsync(list);
+
+            var result = await nullableTableRepository.Where(x => x.String2 != null && x.String2.StartsWith(name))
+                .OrderBy(x => x.Int2).ToListAsync();
+            Assert.Equal(3, result.Count);
+            Assert.Equal(101, result[0].Int2);
+            Assert.Equal(name + "1-updated", result[0].String2);
+            Assert.Equal(102, result[1].Int2);
+            Assert.Equal(name + "2-updated", result[1].String2);
+            Assert.Equal(103, result[2].Int2);
+
+            //未赋值的列保持null、Guid/枚举/小数round-trip
+            Assert.Null(result[2].Bool2);
+            Assert.Equal(list[0].Guid2, result[0].Guid2);
+            Assert.Equal(list[0].Enum2, result[0].Enum2);
+            Assert.Equal(list[1].Decimal2, result[1].Decimal2);
+
+            //空列表为no-op
+            await nullableTableRepository.FastBatchUpdateAsync(new List<NullableTable>());
+        }
+
+        /// <summary>
+        /// 快速批量更新（同步版）：与FastBatchUpdateAsync语义一致
+        /// </summary>
+        [Theory]
+        [InlineData(DbType.MySql)]
+        [InlineData(DbType.Pgsql)]
+        [InlineData(DbType.Oracle)]
+        [InlineData(DbType.SqlServer)]
+        [InlineData(DbType.Sqlite)]
+        public void TestFastBatchUpdate(DbType dbType)
+        {
+            ChangeDb(dbType);
+            var nullableTableRepository = serviceProvider.GetService<INullableTableRepository>();
+            var name = GetRandomName();
+
+            var list = new List<NullableTable>()
+            {
+                new NullableTable() { String2 = name + "1", Int2 = 1, Bool2 = true, Guid2 = Guid.NewGuid(), Enum2 = SummerBoot.Test.Model.Enum2.x },
+                new NullableTable() { String2 = name + "2", Int2 = 2, Decimal2 = 2.5m, DateTime2 = DateTime.Now },
+                new NullableTable() { String2 = name + "3", Int2 = 3 },
+            };
+            nullableTableRepository.Insert(list);
+
+            foreach (var item in list)
+            {
+                item.String2 = item.String2 + "-updated";
+                item.Int2 = item.Int2 + 100;
+            }
+            nullableTableRepository.FastBatchUpdate(list);
+
+            var result = nullableTableRepository.GetAll().Where(x => x.String2 != null && x.String2.StartsWith(name))
+                .OrderBy(x => x.Int2).ToList();
+            Assert.Equal(3, result.Count);
+            Assert.Equal(101, result[0].Int2);
+            Assert.Equal(name + "1-updated", result[0].String2);
+            Assert.Equal(103, result[2].Int2);
+            Assert.Null(result[2].Bool2);
+            Assert.Equal(list[0].Guid2, result[0].Guid2);
+            Assert.Equal(list[0].Enum2, result[0].Enum2);
+
+            //空列表为no-op
+            nullableTableRepository.FastBatchUpdate(new List<NullableTable>());
+        }
     }
 }

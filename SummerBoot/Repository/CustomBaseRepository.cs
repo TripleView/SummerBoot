@@ -706,6 +706,58 @@ public class CustomBaseRepository<T> : LambdaRepository<T>, IBaseRepository<T>
         }
     }
 
+    public void FastBatchUpdate(List<T> list)
+    {
+        if (list.Count == 0)
+        {
+            return;
+        }
+        foreach (var t in list)
+        {
+            if (t is IBaseEntity baseEntity)
+            {
+                entityClassHandler.ProcessingEntity(baseEntity, true);
+            }
+            databaseUnit.OnBeforeUpdate(t);
+        }
+
+        try
+        {
+            OpenDb();
+            databaseSpecificProvider.FastBatchUpdate(list);
+        }
+        finally
+        {
+            CloseDb();
+        }
+    }
+
+    public async Task FastBatchUpdateAsync(List<T> list)
+    {
+        if (list.Count == 0)
+        {
+            return;
+        }
+        foreach (var t in list)
+        {
+            if (t is IBaseEntity baseEntity)
+            {
+                await entityClassHandler.ProcessingEntityAsync(baseEntity, true);
+            }
+            databaseUnit.OnBeforeUpdate(t);
+        }
+
+        try
+        {
+            OpenDb();
+            await databaseSpecificProvider.FastBatchUpdateAsync(list);
+        }
+        finally
+        {
+            CloseDb();
+        }
+    }
+
     public async Task FastBatchInsertAsync(List<T> list)
     {
         if (list.Count == 0)

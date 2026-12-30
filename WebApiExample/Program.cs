@@ -1,9 +1,8 @@
-using MySql.Data.MySqlClient;
+using Microsoft.Data.SqlClient;
+using MySqlConnector;
 using SummerBoot.Core;
 using SummerBoot.Repository;
 using SummerBoot.Repository.Generator;
-using System.Configuration;
-using System.Data.SqlClient;
 
 namespace WebApiExample
 {

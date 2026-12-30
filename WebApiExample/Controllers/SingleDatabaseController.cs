@@ -137,7 +137,7 @@ namespace WebApiExample.Controllers
             var updateCount = await customerRepository.Where(it => it.Name == "customer4")
                 .SetValue(it => it.Age, 5)
                 .SetValue(it => it.TotalConsumptionAmount, 100)
-                .ExecuteUpdateAsync();
+                .ToUpdateAsync();
 
             return "ok";
         }

@@ -1,4 +1,3 @@
-using System.Runtime.Intrinsics.X86;
 using FreeSql.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
 using SqlSugar;

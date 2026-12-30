@@ -24,6 +24,8 @@ namespace SummerBoot.Repository
         //IBaseRepository接口里的固定方法名
         private List<string> solidMethodNames = new List<string> {
             nameof(IBaseRepository<BaseEntity>.FastBatchInsertAsync),
+            nameof(IBaseRepository<BaseEntity>.FastBatchUpdate),
+            nameof(IBaseRepository<BaseEntity>.FastBatchUpdateAsync),
             nameof( IBaseRepository<BaseEntity>.FastBatchInsert),
             nameof( IBaseRepository<BaseEntity>.ToListAsync),
             nameof( IBaseRepository<BaseEntity>.ToPage),

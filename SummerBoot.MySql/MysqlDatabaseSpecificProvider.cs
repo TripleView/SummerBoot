@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
-using YamlDotNet.Core.Events;
 
 namespace SummerBoot.Mysql;
 
@@ -44,12 +43,51 @@ public class MysqlDatabaseSpecificProvider : DefaultDatabaseSpecificProvider, ID
         }
     }
 
+    public override void FastBatchUpdate<T>(List<T> list)
+    {
+        var table = SbUtil.GetTableInfo(typeof(T));
+        var tableName = GetSchemaTableName(table.Schema, table.Name);
+        var (setColumns, keyColumns) = GetBatchUpdateColumns<T>();
+        ExecuteChunkedBatchUpdate(list, setColumns, keyColumns, BuildBatchUpdateSql(tableName, setColumns, keyColumns));
+    }
+
+    public override async Task FastBatchUpdateAsync<T>(List<T> list)
+    {
+        var table = SbUtil.GetTableInfo(typeof(T));
+        var tableName = GetSchemaTableName(table.Schema, table.Name);
+        var (setColumns, keyColumns) = GetBatchUpdateColumns<T>();
+        await ExecuteChunkedBatchUpdateAsync(list, setColumns, keyColumns, BuildBatchUpdateSql(tableName, setColumns, keyColumns));
+    }
+
+    //mysql: UPDATE dst JOIN (SELECT ... UNION ALL ...) src ON ... SET ... , one statement per chunk
+    private Func<int, string> BuildBatchUpdateSql(string tableName, List<SummerBoot.Repository.ExpressionParser.Base.ColumnInfo> setColumns, List<SummerBoot.Repository.ExpressionParser.Base.ColumnInfo> keyColumns)
+    {
+        return rowCount =>
+        {
+            var selectParts = new List<string>();
+            for (var row = 0; row < rowCount; row++)
+            {
+                var values = new List<string>();
+                var columnIndex = 0;
+                foreach (var column in setColumns.Concat(keyColumns))
+                {
+                    values.Add(parameterPrefix + "p" + row + "c" + columnIndex + " as " + BoxColumnName(column.Name));
+                    columnIndex++;
+                }
+                selectParts.Add("select " + string.Join(",", values));
+            }
+
+            var onClause = string.Join(" and ", keyColumns.Select(it => "dst." + BoxColumnName(it.Name) + " = src." + BoxColumnName(it.Name)));
+            var setClause = string.Join(", ", setColumns.Select(it => "dst." + BoxColumnName(it.Name) + " = src." + BoxColumnName(it.Name)));
+            return $"update {tableName} as dst inner join ({string.Join(" union all ", selectParts)}) as src on {onClause} set {setClause}";
+        };
+    }
+
     private (MySqlBulkCopy, DataTable) GetCommand<T>(List<T> list)
     {
         var mySqlBulkCopy = new MySqlBulkCopy((MySqlConnection)this.dbConnection, (MySqlTransaction)this.dbTransaction);
         var internalResult = GetBatchQueryCondition(list);
         mySqlBulkCopy.DestinationTableName = internalResult.Sql;
-        ;
         for (int i = 0; i < internalResult.PropertyInfoMappings.Count; i++)
         {
             var property = internalResult.PropertyInfoMappings[i].PropertyInfo;

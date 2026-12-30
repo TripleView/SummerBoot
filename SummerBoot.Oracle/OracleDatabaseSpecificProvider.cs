@@ -48,6 +48,143 @@ public class OracleDatabaseSpecificProvider : DefaultDatabaseSpecificProvider, I
         }
     }
 
+    public override void FastBatchUpdate<T>(List<T> list)
+    {
+        uow.BeginTransaction();
+        try
+        {
+            OpenDb();
+            list.BatchExecution(OracleFastBatchUpdate, 100000);
+            uow.Commit();
+        }
+        catch
+        {
+            uow.RollBack();
+            throw;
+        }
+    }
+
+    public override async Task FastBatchUpdateAsync<T>(List<T> list)
+    {
+        uow.BeginTransaction();
+        try
+        {
+            OpenDb();
+            await list.BatchExecutionAsync(async (tempList) =>
+            {
+                await OracleFastBatchUpdateAsync(tempList);
+            }, 100000);
+            uow.Commit();
+        }
+        catch
+        {
+            uow.RollBack();
+            throw;
+        }
+    }
+
+    private void OracleFastBatchUpdate<T>(List<T> list)
+    {
+        using var cmd = GetUpdateCommand(list);
+        var resultCount = cmd.ExecuteNonQuery();
+    }
+
+    private OracleCommand GetUpdateCommand<T>(List<T> list)
+    {
+        var table = SbUtil.GetTableInfo(typeof(T));
+        var tableName = GetSchemaTableName(table.Schema, table.Name);
+        var (setColumns, keyColumns) = GetBatchUpdateColumns<T>();
+
+        var allColumns = new List<SummerBoot.Repository.ExpressionParser.Base.ColumnInfo>();
+        allColumns.AddRange(setColumns);
+        allColumns.AddRange(keyColumns);
+
+        var setClauseList = new List<string>();
+        var whereList = new List<string>();
+        var j = 1;
+        foreach (var column in setColumns)
+        {
+            setClauseList.Add(BoxColumnName(column.Name) + "=" + parameterPrefix + j);
+            j++;
+        }
+        foreach (var column in keyColumns)
+        {
+            whereList.Add(BoxColumnName(column.Name) + "=" + parameterPrefix + j);
+            j++;
+        }
+
+        var sql = $"update {tableName} set {string.Join(",", setClauseList)} where {string.Join(" and ", whereList)}";
+
+        var cmd = (OracleCommand)dbConnection.CreateCommand();
+        cmd.CommandText = sql.Trim();
+        cmd.ArrayBindCount = list.Count;
+
+        if (dbTransaction != null)
+        {
+            cmd.Transaction = dbTransaction as OracleTransaction;
+        }
+
+        var allCount = list.Count;
+        foreach (var column in allColumns)
+        {
+            var propertyName = column.PropertyName;
+            var propertyType = column.Property.PropertyType;
+
+            System.Data.DbType dbType;
+            if (databaseUnit.ParameterTypeMaps.TryGetValue(propertyType, out dbType))
+            {
+            }
+            else
+            {
+                //Determine whether it is an enumeration
+                if (propertyType.IsEnum || (propertyType.GetUnderlyingType()?.IsEnum == true))
+                {
+                    dbType = System.Data.DbType.Byte;
+                }
+                else
+                {
+                    throw new NotSupportedException(propertyType.Name);
+                }
+            }
+
+            var arrayType = propertyType.MakeArrayType(1);
+            var array = (Array)Activator.CreateInstance(arrayType, new object[1] { allCount });
+            var k = 0;
+            foreach (var entity in list)
+            {
+                array!.SetValue(entity.GetPropertyValue(propertyName), k);
+                k++;
+            }
+
+            var param = cmd.CreateParameter();
+            if (dbType == System.Data.DbType.Time)
+            {
+                param.OracleDbType = OracleDbType.IntervalDS;
+                param.Value = array;
+            }
+            else if (dbType == System.Data.DbType.DateTime)
+            {
+                param.OracleDbType = OracleDbType.TimeStamp;
+                param.Value = array;
+            }
+            else
+            {
+                param.DbType = dbType;
+                param.Value = array;
+            }
+
+            cmd.Parameters.Add(param);
+        }
+
+        return cmd;
+    }
+
+    private async Task OracleFastBatchUpdateAsync<T>(List<T> list)
+    {
+        using var cmd = GetUpdateCommand(list);
+        await cmd.ExecuteNonQueryAsync(new CancellationToken());
+    }
+
     private OracleCommand GetCommand<T>(List<T> list)
     {
         var internalResult = GetBatchQueryCondition(list);

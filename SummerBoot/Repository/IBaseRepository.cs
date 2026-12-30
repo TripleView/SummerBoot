@@ -896,6 +896,11 @@ public interface IBaseRepository<T> : ILambdaRepository<T>, ISqlExecutor
     /// </summary>
     /// <param name="list"></param>
     void FastBatchInsert(List<T> list);
+    /// <summary>
+    /// Fast bulk update by primary key
+    /// </summary>
+    /// <param name="list"></param>
+    void FastBatchUpdate(List<T> list);
 
     #endregion sync
 
@@ -967,5 +972,11 @@ public interface IBaseRepository<T> : ILambdaRepository<T>, ISqlExecutor
     /// </summary>
     /// <param name="list"></param>
     Task FastBatchInsertAsync(List<T> list);
+    /// <summary>
+    /// Fast bulk update by primary key
+    /// ???????
+    /// </summary>
+    /// <param name="list"></param>
+    Task FastBatchUpdateAsync(List<T> list);
     #endregion async
 }

@@ -29,7 +29,7 @@
 		</None>
 	</ItemGroup>
 	<ItemGroup>
-	  <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="3.21.210" />
+	  <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
 	</ItemGroup>
 
 	<ItemGroup>
